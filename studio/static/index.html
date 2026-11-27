@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>YuE2 MLX Studio — Local AI Song Creation &amp; Music Analysis</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261127c" />
 </head>
 <body>
   <div class="app-shell">
@@ -262,21 +262,27 @@
           <div id="jobErrorBanner" class="error-banner hidden"></div>
         </div>
 
-        <!-- Song Library -->
+        <!-- Album Library -->
         <div class="panel library-panel">
           <div class="panel-header library-header">
             <div>
-              <h2>Your Library <span id="libraryCount" class="count-badge">0</span></h2>
-              <p class="muted">48kHz lossless FLAC tracks saved in <code>outputs/</code></p>
+              <h2>Albums <span id="libraryCount" class="count-badge">0</span></h2>
+              <p class="muted">Grouped by album · newest on top · click an album to collapse/expand</p>
             </div>
-            <input id="searchLibrary" class="search-input" type="search" placeholder="Filter tracks..." />
+            <div class="library-toolbar">
+              <input id="searchLibrary" class="search-input" type="search" placeholder="Filter albums or tracks..." />
+              <button id="toggleAllAlbumsBtn" class="btn-secondary btn-compact" type="button" title="Collapse or expand all albums">Collapse All</button>
+              <button id="refreshAlbumsBtn" class="btn-icon" type="button" title="Refresh albums">↻</button>
+            </div>
           </div>
+
+          <div id="albumTabs" class="album-tabs"></div>
 
           <div id="songList" class="song-list">
             <div class="empty-state">
               <div class="empty-icon">♫</div>
-              <div class="empty-title">No songs generated yet</div>
-              <p class="muted">Pick a preset on the left or write your own lyrics and hit <strong>Generate Song</strong>.</p>
+              <div class="empty-title">No albums found</div>
+              <p class="muted">Add album folders with audio tracks into <code>albums/</code>.</p>
             </div>
           </div>
         </div>
@@ -466,7 +472,11 @@
     <!-- Persistent Bottom Waveform Audio Player -->
     <footer id="playerBar" class="player-bar hidden">
       <div class="player-track-info">
-        <button id="playerPlayBtn" class="play-circle" type="button" aria-label="Play or Pause">▶</button>
+        <div class="player-transport">
+          <button id="playerPrevBtn" class="btn-icon btn-transport" type="button" title="Previous Track" aria-label="Previous Track">⏮</button>
+          <button id="playerPlayBtn" class="play-circle" type="button" aria-label="Play or Pause">▶</button>
+          <button id="playerNextBtn" class="btn-icon btn-transport" type="button" title="Next Track" aria-label="Next Track">⏭</button>
+        </div>
         <div class="player-meta">
           <div id="playerTitle" class="player-title">No track selected</div>
           <div id="playerSubtitle" class="player-sub muted">—</div>
@@ -484,7 +494,8 @@
       </div>
 
       <div class="player-controls">
-        <button id="playerLoopBtn" class="btn-icon" type="button" title="Toggle Loop">↻</button>
+        <button id="playerAutoNextBtn" class="btn-pill active" type="button" title="Auto-play next track when current track ends">Auto-Next</button>
+        <button id="playerLoopBtn" class="btn-icon" type="button" title="Loop current track">↻</button>
         <input id="playerVolume" class="volume-slider" type="range" min="0" max="1" step="0.02" value="0.9" aria-label="Volume" />
         <a id="playerDownloadLink" class="btn-secondary btn-compact" href="#" download>Audio ↓</a>
       </div>
@@ -503,6 +514,10 @@
         <button id="modalCloseBtn" class="btn-icon" type="button" aria-label="Close">✕</button>
       </div>
       <div class="modal-body">
+        <div class="modal-section hidden" id="modalConceptSection">
+          <div class="field-label">Concept</div>
+          <p id="modalConcept" class="modal-text"></p>
+        </div>
         <div class="modal-section">
           <div class="field-label">Style Prompt</div>
           <p id="modalStyle" class="modal-text"></p>
@@ -513,19 +528,19 @@
         </div>
         <div class="modal-section" id="modalAbcSection">
           <div class="label-row">
-            <span class="field-label">Generated ABC Notation Score</span>
+            <span class="field-label">ABC Notation Score</span>
             <button id="copyAbcBtn" class="link-btn" type="button">Copy ABC</button>
           </div>
           <pre id="modalAbc" class="code-box mono"></pre>
         </div>
         <div class="modal-section">
-          <div class="field-label">Synthesis Telemetry</div>
+          <div class="field-label" id="modalStatsLabel">Track Metadata</div>
           <div id="modalStats" class="stats-grid mono"></div>
         </div>
       </div>
       <div class="modal-footer">
         <button id="modalRemixBtn" class="btn-secondary" type="button">Load into Studio</button>
-        <a id="modalDownloadLink" class="btn-primary btn-compact" href="#" download>Download 48kHz FLAC</a>
+        <a id="modalDownloadLink" class="btn-primary btn-compact" href="#" download>Download Audio</a>
       </div>
     </div>
   </div>
@@ -533,6 +548,6 @@
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=20261127c"></script>
 </body>
 </html>

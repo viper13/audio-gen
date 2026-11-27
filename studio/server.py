@@ -11,11 +11,12 @@ from typing import Literal
 
 os.environ.setdefault("MLX_ENABLE_TF32", "0")
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .albums import get_album_track_detail, list_albums, resolve_album_track_path
 from .analyzer import (
     ALLOWED_AUDIO_EXTS,
     ANALYSES_DIR,
@@ -25,7 +26,7 @@ from .analyzer import (
     get_analysis_detail,
     list_analyses,
 )
-from .config import DEFAULT_MODEL_DIR, DEFAULT_VAE_DIR, OUTPUTS_DIR, STATIC_DIR, TMP_DIR, get_system_status
+from .config import ALBUMS_DIR, DEFAULT_MODEL_DIR, DEFAULT_VAE_DIR, OUTPUTS_DIR, STATIC_DIR, TMP_DIR, get_system_status
 from .generator import (
     GenerateParams,
     GenerationManager,
@@ -115,13 +116,27 @@ async def _lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="YuE2 MLX Studio", version="1.1.0", lifespan=_lifespan)
+app = FastAPI(title="YuE2 MLX Studio", version="1.2.0", lifespan=_lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.middleware("http")
+async def _no_cache_ui_assets(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
 
 
 @app.get("/")
 async def index() -> FileResponse:
-    return FileResponse(STATIC_DIR / "index.html")
+    return FileResponse(
+        STATIC_DIR / "index.html",
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )
 
 
 @app.get("/api/system")
@@ -193,6 +208,30 @@ async def api_generate(req: GenerateRequest) -> dict:
 @app.post("/api/jobs/cancel")
 async def api_job_cancel() -> dict:
     return gen_manager.cancel()
+
+
+@app.get("/api/albums")
+async def api_albums() -> dict:
+    albums = list_albums(ALBUMS_DIR)
+    total_tracks = sum(a["track_count"] for a in albums)
+    return {"albums": albums, "total_tracks": total_tracks}
+
+
+@app.get("/api/albums/{album_id}/tracks/{track_id}")
+async def api_album_track_detail(album_id: str, track_id: str) -> dict:
+    detail = get_album_track_detail(album_id, track_id, ALBUMS_DIR)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Album track not found")
+    return detail
+
+
+@app.get("/api/albums/{album_id}/tracks/{track_id}/audio")
+async def api_album_track_audio(album_id: str, track_id: str) -> FileResponse:
+    resolved = resolve_album_track_path(album_id, track_id, ALBUMS_DIR)
+    if resolved is None:
+        raise HTTPException(status_code=404, detail="Album audio not found")
+    audio_path, media_type = resolved
+    return FileResponse(audio_path, media_type=media_type, filename=f"{album_id}-{audio_path.name}")
 
 
 @app.get("/api/songs")

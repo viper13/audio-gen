@@ -3,7 +3,9 @@
 
   const state = {
     activeTab: "create",
-    songs: [],
+    albums: [],
+    selectedAlbumId: "all",
+    collapsedAlbums: new Set(),
     analyses: [],
     selectedAnalysis: null,
     selectedFile: null,
@@ -13,7 +15,10 @@
     job: null,
     analysisJob: null,
     system: null,
-    currentTrack: null, // { id, title, subtitle, audio_url, download_name }
+    currentTrack: null, // { id, title, subtitle, audio_url, download_name, album_title, artist }
+    playQueue: [],
+    playQueueIndex: -1,
+    autoPlayNext: localStorage.getItem("yue2_auto_play_next") !== "0",
     waveformPeaks: null,
     modalSong: null,
     audioCtx: null,
@@ -33,6 +38,20 @@
     const m = Math.floor(sec / 60);
     const s = Math.floor(sec % 60);
     return `${m}:${String(s).padStart(2, "0")}`;
+  }
+
+  function fmtTimestamp(isoStr, includeSeconds = false) {
+    if (!isoStr) return "—";
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return "—";
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    const hh = String(d.getHours()).padStart(2, "0");
+    const min = String(d.getMinutes()).padStart(2, "0");
+    if (!includeSeconds) return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
+    const sec = String(d.getSeconds()).padStart(2, "0");
+    return `${yyyy}-${mm}-${dd} ${hh}:${min}:${sec}`;
   }
 
   async function api(url, opts = {}) {
@@ -363,124 +382,337 @@
     }
   }
 
-  // --- Song Library ---
-  async function refreshSongs(autoPlaySongId = null) {
+  // --- Album Library ---
+  function toQueueItemFromAlbumTrack(track) {
+    const metaBits = [track.album_title, track.artist];
+    if (track.bpm) metaBits.push(track.bpm);
+    if (track.key) metaBits.push(track.key);
+    return {
+      id: `album:${track.id}`,
+      title: track.title,
+      baseSubtitle: metaBits.filter(Boolean).join(" · "),
+      audio_url: track.audio_url,
+      download_name: `${track.album_id}-${track.track_id}`,
+      album_title: track.album_title,
+      artist: track.artist,
+      album_id: track.album_id,
+    };
+  }
+
+  async function refreshAlbums() {
     try {
-      const data = await api("/api/songs");
-      state.songs = data.songs || [];
-      renderSongList();
-      if (autoPlaySongId) {
-        const found = state.songs.find((s) => s.id === autoPlaySongId);
-        if (found) playTrackFromSong(found);
+      const data = await api("/api/albums");
+      const albums = (data.albums || []).slice();
+      // Guarantee newest-on-top ordering for both albums and tracks within each album
+      albums.forEach((album) => {
+        album.tracks = (album.tracks || []).slice().sort((a, b) => (b.generated_ts || 0) - (a.generated_ts || 0));
+      });
+      albums.sort((a, b) => (b.generated_ts || 0) - (a.generated_ts || 0));
+      state.albums = albums;
+      if (state.selectedAlbumId !== "all" && !state.albums.some((a) => a.id === state.selectedAlbumId)) {
+        state.selectedAlbumId = "all";
       }
+      renderAlbumTabs();
+      renderAlbumList();
     } catch (err) {
       console.error(err);
     }
   }
 
-  function renderSongList() {
-    const q = $("searchLibrary").value.trim().toLowerCase();
-    const filtered = state.songs.filter((s) => {
-      if (!q) return true;
-      return (
-        (s.title || "").toLowerCase().includes(q) ||
-        (s.style || "").toLowerCase().includes(q) ||
-        (s.lyrics || "").toLowerCase().includes(q)
-      );
-    });
+  async function playGeneratedSongById(songId) {
+    try {
+      const song = await api(`/api/songs/${encodeURIComponent(songId)}`);
+      if (!song) return;
+      const item = {
+        id: `song:${song.id}`,
+        title: song.title,
+        baseSubtitle: `Generated · ${song.precision} · ${song.ode_steps} steps · 48kHz FLAC`,
+        audio_url: song.audio_url,
+        download_name: `${song.id}.flac`,
+        album_title: "YuE2 Studio",
+        artist: "Generated Track",
+      };
+      playFromQueue([item], 0);
+    } catch (err) {
+      console.error(err);
+    }
+  }
 
-    $("libraryCount").textContent = String(state.songs.length);
+  function renderAlbumTabs() {
+    const tabsEl = $("albumTabs");
+    if (!tabsEl) return;
+    tabsEl.innerHTML = "";
+    if (!state.albums.length) {
+      tabsEl.classList.add("hidden");
+      return;
+    }
+    tabsEl.classList.remove("hidden");
+
+    const totalTracks = state.albums.reduce((acc, a) => acc + (a.track_count || 0), 0);
+    const allBtn = document.createElement("button");
+    allBtn.type = "button";
+    allBtn.className = "album-tab" + (state.selectedAlbumId === "all" ? " active" : "");
+    allBtn.innerHTML = `<span>All Albums</span><span class="album-tab-count mono">${totalTracks}</span>`;
+    allBtn.addEventListener("click", () => {
+      state.selectedAlbumId = "all";
+      renderAlbumTabs();
+      renderAlbumList();
+    });
+    tabsEl.appendChild(allBtn);
+
+    state.albums.forEach((album) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "album-tab" + (state.selectedAlbumId === album.id ? " active" : "");
+      btn.innerHTML = `<span class="album-tab-name"></span><span class="album-tab-count mono">${album.track_count}</span>`;
+      btn.querySelector(".album-tab-name").textContent = album.title;
+      btn.title = `${album.title} — ${album.artist}\nGenerated: ${fmtTimestamp(album.generated_at, true)} (${album.track_count} tracks)`;
+      btn.addEventListener("click", () => {
+        state.selectedAlbumId = album.id;
+        state.collapsedAlbums.delete(album.id);
+        renderAlbumTabs();
+        renderAlbumList();
+      });
+      tabsEl.appendChild(btn);
+    });
+  }
+
+  function getFilteredAlbumGroups() {
+    const q = $("searchLibrary").value.trim().toLowerCase();
+    const groups = [];
+    state.albums.forEach((album) => {
+      if (state.selectedAlbumId !== "all" && album.id !== state.selectedAlbumId) return;
+      const albumMatches =
+        !q ||
+        (album.title || "").toLowerCase().includes(q) ||
+        (album.artist || "").toLowerCase().includes(q) ||
+        (album.concept || "").toLowerCase().includes(q);
+
+      const tracks = (album.tracks || []).filter((t) => {
+        if (albumMatches) return true;
+        return (
+          (t.title || "").toLowerCase().includes(q) ||
+          (t.style || "").toLowerCase().includes(q) ||
+          (t.genre || "").toLowerCase().includes(q) ||
+          (t.mood || "").toLowerCase().includes(q) ||
+          (t.key || "").toLowerCase().includes(q) ||
+          (t.bpm || "").toLowerCase().includes(q)
+        );
+      });
+
+      if (tracks.length > 0) {
+        groups.push({ album, tracks });
+      }
+    });
+    return groups;
+  }
+
+  function syncCollapseAllBtn() {
+    const btn = $("toggleAllAlbumsBtn");
+    if (!btn) return;
+    if (!state.albums.length) {
+      btn.classList.add("hidden");
+      return;
+    }
+    btn.classList.remove("hidden");
+    const allCollapsed = state.albums.every((a) => state.collapsedAlbums.has(a.id));
+    btn.textContent = allCollapsed ? "Expand All" : "Collapse All";
+  }
+
+  function toggleAlbumCollapse(albumId) {
+    if (state.collapsedAlbums.has(albumId)) {
+      state.collapsedAlbums.delete(albumId);
+    } else {
+      state.collapsedAlbums.add(albumId);
+    }
+    syncCollapseAllBtn();
+    renderAlbumList();
+  }
+
+  function renderAlbumList() {
+    const totalTracks = state.albums.reduce((acc, a) => acc + (a.track_count || 0), 0);
+    $("libraryCount").textContent = `${state.albums.length} albums · ${totalTracks} tracks`;
+    syncCollapseAllBtn();
+
+    const groups = getFilteredAlbumGroups();
     const list = $("songList");
 
-    if (!filtered.length) {
+    if (!groups.length) {
       list.innerHTML = `
         <div class="empty-state">
           <div class="empty-icon">♫</div>
-          <div class="empty-title">${state.songs.length ? "No matching tracks" : "No songs generated yet"}</div>
-          <p class="muted">${state.songs.length ? "Try a different filter." : "Pick a preset on the left or write your own lyrics and hit <strong>Generate Song</strong>."}</p>
+          <div class="empty-title">${state.albums.length ? "No matching album tracks" : "No albums found"}</div>
+          <p class="muted">${state.albums.length ? "Try a different filter or select All Albums." : "Add album folders with audio files into <code>albums/</code>."}</p>
         </div>`;
       return;
     }
 
+    const visibleFlatTracks = [];
+    groups.forEach((g) => g.tracks.forEach((t) => visibleFlatTracks.push(t)));
+
     list.innerHTML = "";
-    filtered.forEach((song) => {
-      const isCurrent = state.currentTrack && state.currentTrack.id === `song:${song.id}`;
-      const isPlaying = isCurrent && !audioEl.paused;
+    groups.forEach(({ album, tracks }) => {
+      const isCollapsed = state.collapsedAlbums.has(album.id);
+      const section = document.createElement("div");
+      section.className = "album-group" + (isCollapsed ? " collapsed" : "");
 
-      const card = document.createElement("div");
-      card.className = "song-card" + (isCurrent ? " playing" : "");
+      const albumTrackIds = new Set(tracks.map((t) => `album:${t.id}`));
+      const isAlbumActive = state.currentTrack && albumTrackIds.has(state.currentTrack.id);
+      const isAlbumPlaying = isAlbumActive && !audioEl.paused;
 
-      const playBtn = document.createElement("button");
-      playBtn.type = "button";
-      playBtn.className = "play-circle";
-      playBtn.textContent = isPlaying ? "❚❚" : "▶";
-      playBtn.title = isPlaying ? "Pause" : "Play";
-      playBtn.addEventListener("click", () => {
-        if (isCurrent) togglePlayPause();
-        else playTrackFromSong(song);
+      const header = document.createElement("div");
+      header.className = "album-header-card" + (isAlbumActive ? " active" : "");
+      header.setAttribute("role", "button");
+      header.setAttribute("tabindex", "0");
+      header.setAttribute("aria-expanded", String(!isCollapsed));
+      header.addEventListener("click", () => toggleAlbumCollapse(album.id));
+      header.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          toggleAlbumCollapse(album.id);
+        }
       });
 
-      const info = document.createElement("div");
-      info.className = "song-info";
-      info.innerHTML = `
-        <div class="song-title"></div>
-        <div class="song-style"></div>
-        <div class="badges-row">
-          <span class="badge badge-accent mono">${fmtTime(song.audio_seconds)}</span>
-          <span class="badge">${song.precision}</span>
-          <span class="badge">${song.ode_steps} steps</span>
-          <span class="badge">${song.cot}</span>
-          ${song.instrumental ? '<span class="badge">Instrumental</span>' : ""}
-          ${song.has_abc ? '<span class="badge">ABC Score</span>' : ""}
-          <span class="badge mono">${song.file_size_mb} MB</span>
-        </div>`;
-      info.querySelector(".song-title").textContent = song.title;
-      info.querySelector(".song-style").textContent = song.style;
+      const albumGenFull = fmtTimestamp(album.generated_at, true);
+      const albumGenShort = fmtTimestamp(album.generated_at, false);
+      const firstGenFull = fmtTimestamp(album.first_generated_at, true);
+      const albumTimeTooltip =
+        album.first_generated_at && album.first_generated_at !== album.generated_at
+          ? `Latest track generated: ${albumGenFull}\nEarliest track generated: ${firstGenFull}`
+          : `Generated: ${albumGenFull}`;
 
-      const actions = document.createElement("div");
-      actions.className = "song-actions";
-
-      const inspectBtn = document.createElement("button");
-      inspectBtn.type = "button";
-      inspectBtn.className = "btn-icon";
-      inspectBtn.title = "Inspect Lyrics & ABC Score";
-      inspectBtn.textContent = "☰";
-      inspectBtn.addEventListener("click", () => openDetailModal(song.id));
-
-      const dlLink = document.createElement("a");
-      dlLink.className = "btn-icon";
-      dlLink.href = song.audio_url;
-      dlLink.download = `${song.id}.flac`;
-      dlLink.title = "Download 48kHz FLAC";
-      dlLink.textContent = "↓";
-
-      const delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "btn-icon";
-      delBtn.title = "Delete track";
-      delBtn.textContent = "🗑";
-      delBtn.addEventListener("click", () => handleDeleteSong(song));
-
-      actions.append(inspectBtn, dlLink, delBtn);
-      card.append(playBtn, info, actions);
-      list.appendChild(card);
-    });
-  }
-
-  async function handleDeleteSong(song) {
-    if (!confirm(`Delete "${song.title}" permanently?`)) return;
-    try {
-      await api(`/api/songs/${encodeURIComponent(song.id)}`, { method: "DELETE" });
-      if (state.currentTrack && state.currentTrack.id === `song:${song.id}`) {
-        audioEl.pause();
-        state.currentTrack = null;
-        $("playerBar").classList.add("hidden");
+      const headerMeta = document.createElement("div");
+      headerMeta.className = "album-header-meta";
+      headerMeta.innerHTML = `
+        <div class="album-title-row">
+          <span class="album-chevron" aria-hidden="true">${isCollapsed ? "▸" : "▾"}</span>
+          <span class="album-title"></span>
+          <span class="badge badge-accent mono">${tracks.length} tracks · ${fmtTime(album.total_seconds)}</span>
+          <span class="timestamp-pill mono" title=""></span>
+        </div>
+        <div class="album-sub muted"></div>
+        ${album.concept ? '<div class="album-concept muted"></div>' : ""}`;
+      headerMeta.querySelector(".album-title").textContent = album.title;
+      const albumTsEl = headerMeta.querySelector(".timestamp-pill");
+      albumTsEl.textContent = `🕒 ${albumGenShort}`;
+      albumTsEl.title = albumTimeTooltip;
+      headerMeta.querySelector(".album-sub").textContent = `${album.artist} · albums/${album.id}`;
+      if (album.concept) {
+        headerMeta.querySelector(".album-concept").textContent = album.concept;
       }
-      toast(`Deleted "${song.title}"`, "ok");
-      await refreshSongs();
-    } catch (err) {
-      toast(err.message, "error");
-    }
+
+      const headerActions = document.createElement("div");
+      headerActions.className = "album-header-actions";
+
+      const collapseBtn = document.createElement("button");
+      collapseBtn.type = "button";
+      collapseBtn.className = "btn-secondary btn-compact album-collapse-btn";
+      collapseBtn.textContent = isCollapsed ? `▸ Show (${tracks.length})` : "▾ Collapse";
+      collapseBtn.title = isCollapsed ? "Expand album tracks" : "Collapse album tracks";
+      collapseBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        toggleAlbumCollapse(album.id);
+      });
+
+      const playAlbumBtn = document.createElement("button");
+      playAlbumBtn.type = "button";
+      playAlbumBtn.className = "btn-secondary btn-compact album-play-btn";
+      playAlbumBtn.textContent = isAlbumPlaying ? "❚❚ Pause" : "▶ Play Album";
+      playAlbumBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (isAlbumActive) {
+          togglePlayPause();
+        } else {
+          state.collapsedAlbums.delete(album.id);
+          const queue = tracks.map(toQueueItemFromAlbumTrack);
+          playFromQueue(queue, 0);
+        }
+      });
+
+      headerActions.append(collapseBtn, playAlbumBtn);
+      header.append(headerMeta, headerActions);
+      section.appendChild(header);
+
+      if (!isCollapsed) {
+        const tracksWrap = document.createElement("div");
+        tracksWrap.className = "album-tracks";
+
+        tracks.forEach((track) => {
+          const trackKey = `album:${track.id}`;
+          const isCurrent = state.currentTrack && state.currentTrack.id === trackKey;
+          const isPlaying = isCurrent && !audioEl.paused;
+
+          const card = document.createElement("div");
+          card.className = "song-card" + (isCurrent ? " playing" : "");
+          card.dataset.trackKey = trackKey;
+
+          const playBtn = document.createElement("button");
+          playBtn.type = "button";
+          playBtn.className = "play-circle";
+          playBtn.textContent = isPlaying ? "❚❚" : "▶";
+          playBtn.title = isPlaying ? "Pause" : "Play (auto-plays next tracks)";
+          playBtn.addEventListener("click", () => {
+            if (isCurrent) {
+              togglePlayPause();
+            } else {
+              const queue = visibleFlatTracks.map(toQueueItemFromAlbumTrack);
+              const startIdx = Math.max(0, queue.findIndex((item) => item.id === trackKey));
+              playFromQueue(queue, startIdx);
+            }
+          });
+
+          const info = document.createElement("div");
+          info.className = "song-info";
+          const numPrefix = track.track_num != null ? String(track.track_num).padStart(2, "0") : null;
+          const trackGenShort = fmtTimestamp(track.generated_at || track.created_at, false);
+          const trackGenFull = fmtTimestamp(track.generated_at || track.created_at, true);
+          info.innerHTML = `
+            <div class="song-title-line">
+              ${numPrefix ? `<span class="track-num mono">#${numPrefix}</span>` : ""}
+              <span class="song-title"></span>
+              <span class="track-timestamp mono" title=""></span>
+            </div>
+            <div class="song-style"></div>
+            <div class="badges-row">
+              <span class="badge badge-accent mono">${fmtTime(track.audio_seconds)}</span>
+              ${track.bpm ? `<span class="badge mono">${track.bpm}</span>` : ""}
+              ${track.key ? `<span class="badge mono">${track.key}</span>` : ""}
+              ${track.instrumental ? '<span class="badge">Instrumental</span>' : ""}
+              ${track.has_abc ? '<span class="badge">ABC Score</span>' : ""}
+              <span class="badge mono">${track.format} · ${track.file_size_mb} MB</span>
+            </div>`;
+          info.querySelector(".song-title").textContent = track.title;
+          const trTsEl = info.querySelector(".track-timestamp");
+          trTsEl.textContent = `🕒 ${trackGenShort}`;
+          trTsEl.title = `Generated: ${trackGenFull}`;
+          info.querySelector(".song-style").textContent = track.genre || track.style || album.artist;
+
+          const actions = document.createElement("div");
+          actions.className = "song-actions";
+
+          const inspectBtn = document.createElement("button");
+          inspectBtn.type = "button";
+          inspectBtn.className = "btn-icon";
+          inspectBtn.title = "Inspect Lyrics, Concept & Style Prompt";
+          inspectBtn.textContent = "☰";
+          inspectBtn.addEventListener("click", () => openAlbumTrackModal(track));
+
+          const dlLink = document.createElement("a");
+          dlLink.className = "btn-icon";
+          dlLink.href = track.audio_url;
+          dlLink.download = `${track.album_id}-${track.track_id}`;
+          dlLink.title = `Download ${track.format}`;
+          dlLink.textContent = "↓";
+
+          actions.append(inspectBtn, dlLink);
+          card.append(playBtn, info, actions);
+          tracksWrap.appendChild(card);
+        });
+
+        section.appendChild(tracksWrap);
+      }
+      list.appendChild(section);
+    });
   }
 
   // --- Audio Analysis & Transcription ---
@@ -798,70 +1030,153 @@
   }
 
   // --- Detail Modal ---
-  async function openDetailModal(songId) {
+  async function openAlbumTrackModal(track) {
     try {
-      const detail = await api(`/api/songs/${encodeURIComponent(songId)}`);
-      state.modalSong = detail;
+      const detail = await api(track.detail_url);
+      state.modalSong = {
+        ...detail,
+        cot: "melody",
+        precision: (state.models && state.models.backend === "torch") ? "bf16" : "8bit",
+      };
       $("modalTitle").textContent = detail.title;
-      $("modalStyle").textContent = detail.style;
-      $("modalLyrics").textContent = detail.lyrics || "(Instrumental)";
+      $("modalStyle").textContent = detail.style || "(No style prompt file)";
+      $("modalLyrics").textContent = detail.lyrics || (detail.instrumental ? "(Instrumental)" : "(No lyrics file)");
+
+      const hasConcept = Boolean(detail.concept && detail.concept.trim());
+      $("modalConceptSection").classList.toggle("hidden", !hasConcept);
+      if (hasConcept) $("modalConcept").textContent = detail.concept;
 
       $("modalBadges").innerHTML = `
         <span class="badge badge-accent mono">${fmtTime(detail.audio_seconds)}</span>
-        <span class="badge">${detail.precision}</span>
-        <span class="badge">${detail.ode_steps} ODE steps</span>
-        <span class="badge">mode: ${detail.cot}</span>
-        <span class="badge mono">seed: ${detail.seed ?? "—"}</span>
+        <span class="badge">${detail.album_title}</span>
+        <span class="badge">${detail.artist}</span>
+        ${detail.bpm ? `<span class="badge mono">${detail.bpm}</span>` : ""}
+        ${detail.key ? `<span class="badge mono">${detail.key}</span>` : ""}
+        <span class="badge mono">${detail.format}</span>
       `;
 
       const hasAbc = Boolean(detail.abc && detail.abc.trim());
       $("modalAbcSection").classList.toggle("hidden", !hasAbc);
       if (hasAbc) $("modalAbc").textContent = detail.abc;
 
-      const t = detail.timing || {};
+      $("modalStatsLabel").textContent = "Track Metadata";
       $("modalStats").innerHTML = `
-        <div class="stat-item"><span>Duration</span>${detail.audio_seconds}s</div>
-        <div class="stat-item"><span>Total Gen Time</span>${detail.e2e_seconds}s</div>
-        <div class="stat-item"><span>NAR Synthesis</span>${t.nar_seconds ? t.nar_seconds.toFixed(1) + "s" : "—"}</div>
-        <div class="stat-item"><span>48kHz VAE Decode</span>${t.vae_seconds ? t.vae_seconds.toFixed(1) + "s" : "—"}</div>
+        <div class="stat-item"><span>Album</span></div>
+        <div class="stat-item"><span>Artist</span></div>
+        <div class="stat-item"><span>Generated</span>${fmtTimestamp(detail.generated_at || detail.created_at, true)}</div>
+        <div class="stat-item"><span>Duration / Format</span>${fmtTime(detail.audio_seconds)} · ${detail.format} (${detail.file_size_mb} MB)</div>
       `;
+      const statItems = $("modalStats").querySelectorAll(".stat-item");
+      statItems[0].append(document.createTextNode(detail.album_title || "—"));
+      statItems[1].append(document.createTextNode(detail.artist || "—"));
 
       $("modalDownloadLink").href = detail.audio_url;
-      $("modalDownloadLink").download = `${detail.id}.flac`;
+      $("modalDownloadLink").download = `${detail.album_id}-${detail.track_id}`;
+      $("modalDownloadLink").textContent = `Download ${detail.format}`;
       $("detailModal").classList.remove("hidden");
     } catch (err) {
       toast(err.message, "error");
     }
   }
 
-  // --- Persistent Waveform Audio Player ---
+  // --- Persistent Waveform Audio Player & Auto-Play Queue ---
   const audioEl = $("audioEl");
 
-  function playTrackFromSong(song) {
-    return playTrack({
-      id: `song:${song.id}`,
-      title: song.title,
-      subtitle: `${song.precision} · ${song.ode_steps} steps · 48kHz FLAC`,
-      audio_url: song.audio_url,
-      download_name: `${song.id}.flac`,
-    });
+  function syncPlayerQueueUI() {
+    const autoBtn = $("playerAutoNextBtn");
+    if (autoBtn) {
+      autoBtn.classList.toggle("active", state.autoPlayNext);
+      autoBtn.textContent = state.autoPlayNext ? "Auto-Next: ON" : "Auto-Next: OFF";
+    }
+
+    const prevBtn = $("playerPrevBtn");
+    const nextBtn = $("playerNextBtn");
+    const hasQueue = state.playQueue.length > 1;
+    if (prevBtn) prevBtn.disabled = !state.currentTrack;
+    if (nextBtn) nextBtn.disabled = !hasQueue;
+
+    if (state.currentTrack) {
+      let sub = state.currentTrack.baseSubtitle || state.currentTrack.subtitle || "";
+      if (
+        state.autoPlayNext &&
+        !audioEl.loop &&
+        state.playQueueIndex >= 0 &&
+        state.playQueueIndex + 1 < state.playQueue.length
+      ) {
+        const upNext = state.playQueue[state.playQueueIndex + 1];
+        sub = `${sub} · Next: ${upNext.title}`;
+      }
+      $("playerSubtitle").textContent = sub;
+    }
   }
 
-  async function playTrack(track) {
+  function updateMediaSession(track) {
+    if (!("mediaSession" in navigator) || !track) return;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: track.title || "YuE2 Track",
+        artist: track.artist || "YuE2 Studio",
+        album: track.album_title || "Albums",
+      });
+      navigator.mediaSession.setActionHandler("play", () => audioEl.play().catch(() => {}));
+      navigator.mediaSession.setActionHandler("pause", () => audioEl.pause());
+      navigator.mediaSession.setActionHandler("previoustrack", () => playPrevTrack());
+      navigator.mediaSession.setActionHandler("nexttrack", () => playNextTrack(true));
+    } catch (_) {}
+  }
+
+  function playFromQueue(queue, index) {
+    if (!Array.isArray(queue) || index < 0 || index >= queue.length) return Promise.resolve();
+    state.playQueue = queue;
+    state.playQueueIndex = index;
+    return playTrack(queue[index], { keepQueue: true });
+  }
+
+  function playNextTrack(manual = false) {
+    if (!state.playQueue.length) return;
+    const nextIdx = state.playQueueIndex + 1;
+    if (nextIdx < state.playQueue.length) {
+      playFromQueue(state.playQueue, nextIdx);
+    } else if (manual) {
+      playFromQueue(state.playQueue, 0);
+    }
+  }
+
+  function playPrevTrack() {
+    if (!state.currentTrack) return;
+    if (audioEl.currentTime > 3.5 || state.playQueue.length <= 1) {
+      audioEl.currentTime = 0;
+      if (audioEl.paused) audioEl.play().catch(() => {});
+      return;
+    }
+    const prevIdx = (state.playQueueIndex - 1 + state.playQueue.length) % state.playQueue.length;
+    playFromQueue(state.playQueue, prevIdx);
+  }
+
+  async function playTrack(track, opts = {}) {
+    if (!opts.keepQueue) {
+      state.playQueue = [track];
+      state.playQueueIndex = 0;
+    }
     state.currentTrack = track;
     state.waveformPeaks = null;
     $("playerBar").classList.remove("hidden");
     $("playerTitle").textContent = track.title;
-    $("playerSubtitle").textContent = track.subtitle;
     $("playerDownloadLink").href = track.audio_url;
     $("playerDownloadLink").download = track.download_name;
+    syncPlayerQueueUI();
+    updateMediaSession(track);
 
     audioEl.src = track.audio_url;
     audioEl.volume = Number($("playerVolume").value);
     try {
       await audioEl.play();
     } catch (_) {}
-    renderSongList();
+    renderAlbumList();
+    requestAnimationFrame(() => {
+      const activeCard = document.querySelector(".song-card.playing");
+      if (activeCard) activeCard.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    });
     drawWaveform();
     decodeWaveform(track.audio_url);
   }
@@ -970,7 +1285,10 @@
     });
     es.addEventListener("songs_updated", (e) => {
       const payload = JSON.parse(e.data);
-      refreshSongs(payload.song_id || null);
+      refreshAlbums();
+      if (payload.song_id) {
+        playGeneratedSongById(payload.song_id);
+      }
     });
     es.addEventListener("analyses_updated", (e) => {
       const payload = JSON.parse(e.data);
@@ -1077,7 +1395,21 @@
   $("tempInput").addEventListener("input", (e) => ($("tempVal").textContent = e.target.value));
   $("topPInput").addEventListener("input", (e) => ($("topPVal").textContent = e.target.value));
   $("repInput").addEventListener("input", (e) => ($("repVal").textContent = e.target.value));
-  $("searchLibrary").addEventListener("input", renderSongList);
+  $("searchLibrary").addEventListener("input", renderAlbumList);
+  $("toggleAllAlbumsBtn").addEventListener("click", () => {
+    const allCollapsed = state.albums.length > 0 && state.albums.every((a) => state.collapsedAlbums.has(a.id));
+    if (allCollapsed) {
+      state.collapsedAlbums.clear();
+    } else {
+      state.albums.forEach((a) => state.collapsedAlbums.add(a.id));
+    }
+    syncCollapseAllBtn();
+    renderAlbumList();
+  });
+  $("refreshAlbumsBtn").addEventListener("click", async () => {
+    await refreshAlbums();
+    toast("Refreshed albums list", "info");
+  });
 
   document.addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && state.activeTab === "create") {
@@ -1087,13 +1419,36 @@
 
   // Audio player events
   $("playerPlayBtn").addEventListener("click", togglePlayPause);
+  $("playerPrevBtn").addEventListener("click", () => playPrevTrack());
+  $("playerNextBtn").addEventListener("click", () => playNextTrack(true));
+  $("playerAutoNextBtn").addEventListener("click", () => {
+    state.autoPlayNext = !state.autoPlayNext;
+    localStorage.setItem("yue2_auto_play_next", state.autoPlayNext ? "1" : "0");
+    if (state.autoPlayNext && audioEl.loop) {
+      audioEl.loop = false;
+      $("playerLoopBtn").classList.remove("active");
+    }
+    syncPlayerQueueUI();
+  });
   audioEl.addEventListener("play", () => {
     $("playerPlayBtn").textContent = "❚❚";
-    renderSongList();
+    renderAlbumList();
   });
   audioEl.addEventListener("pause", () => {
     $("playerPlayBtn").textContent = "▶";
-    renderSongList();
+    renderAlbumList();
+  });
+  audioEl.addEventListener("ended", () => {
+    if (audioEl.loop) return;
+    if (state.autoPlayNext && state.playQueue.length > 0) {
+      const nextIdx = state.playQueueIndex + 1;
+      if (nextIdx < state.playQueue.length) {
+        playFromQueue(state.playQueue, nextIdx);
+        return;
+      }
+    }
+    $("playerPlayBtn").textContent = "▶";
+    renderAlbumList();
   });
   audioEl.addEventListener("loadedmetadata", () => {
     $("playerDuration").textContent = fmtTime(audioEl.duration);
@@ -1109,6 +1464,7 @@
   $("playerLoopBtn").addEventListener("click", () => {
     audioEl.loop = !audioEl.loop;
     $("playerLoopBtn").classList.toggle("active", audioEl.loop);
+    syncPlayerQueueUI();
   });
   $("waveformContainer").addEventListener("click", (e) => {
     if (!audioEl.duration) return;
@@ -1135,12 +1491,13 @@
     const s = state.modalSong;
     applyPreset({
       name: s.title,
-      title: `${s.title} (Remix)`,
+      title: `${s.base_title || s.title} (Remix)`,
       style: s.style,
       lyrics: s.lyrics,
-      cot: s.cot,
-      ode_steps: s.ode_steps,
-      precision: s.precision,
+      cot: s.cot || "melody",
+      ode_steps: s.ode_steps || 16,
+      max_tokens: s.max_tokens || 2500,
+      precision: s.precision || "8bit",
       instrumental: s.instrumental,
       abc: s.abc || "",
     });
@@ -1150,6 +1507,7 @@
 
   // --- Bootstrap ---
   async function init() {
+    syncPlayerQueueUI();
     try {
       const [presets, sys, models, job, analysisJob] = await Promise.all([
         api("/api/presets"),
@@ -1163,7 +1521,7 @@
       renderModels(models);
       renderJob(job);
       renderAnalysisJob(analysisJob);
-      await Promise.all([refreshSongs(), refreshAnalyses()]);
+      await Promise.all([refreshAlbums(), refreshAnalyses()]);
       connectEvents();
     } catch (err) {
       toast(`Startup error: ${err.message}`, "error");
