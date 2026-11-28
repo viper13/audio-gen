@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from .albums import (
     build_counterpart_generation_payload,
+    collect_missing_album_jobs,
     get_album_track_detail,
     list_albums,
     resolve_album_track_path,
@@ -111,6 +112,11 @@ class GenerateRequest(BaseModel):
 
 class CounterpartGenerateRequest(BaseModel):
     source_track_id: str = Field(..., min_length=1, max_length=200)
+    precision: Literal["8bit", "bf16", "4bit", "fp8"] | None = None
+
+
+class BatchGenerateMissingRequest(BaseModel):
+    album_id: str | None = Field(default=None, max_length=120)
     precision: Literal["8bit", "bf16", "4bit", "fp8"] | None = None
 
 
@@ -233,14 +239,108 @@ async def api_generate(req: GenerateRequest) -> dict:
 
 @app.post("/api/jobs/cancel")
 async def api_job_cancel() -> dict:
-    return gen_manager.cancel()
+    return gen_manager.cancel(mode="all")
+
+
+@app.post("/api/jobs/skip")
+async def api_job_skip() -> dict:
+    return gen_manager.skip_current()
 
 
 @app.get("/api/albums")
 async def api_albums() -> dict:
     albums = list_albums(ALBUMS_DIR)
     total_tracks = sum(a["track_count"] for a in albums)
-    return {"albums": albums, "total_tracks": total_tracks}
+    total_missing = sum(a.get("missing_for_host_count", 0) for a in albums)
+    return {
+        "albums": albums,
+        "total_tracks": total_tracks,
+        "total_missing_for_host": total_missing,
+        "platform_tag": PLATFORM_TAG,
+    }
+
+
+@app.post("/api/albums/generate-missing")
+async def api_albums_generate_missing(req: BatchGenerateMissingRequest) -> dict:
+    if analysis_manager.is_running():
+        raise HTTPException(
+            status_code=409,
+            detail="An audio analysis job is currently using the GPU. Wait for it to finish or cancel it first.",
+        )
+
+    jobs = collect_missing_album_jobs(
+        albums_dir=ALBUMS_DIR,
+        album_id=req.album_id or None,
+        target_platform=PLATFORM_TAG,
+    )
+    if not jobs:
+        scope = f"album '{req.album_id}'" if req.album_id else "all albums"
+        raise HTTPException(
+            status_code=400,
+            detail=f"All tracks in {scope} are already generated for _{PLATFORM_TAG}.",
+        )
+
+    valid_torch = {"bf16", "fp8"}
+    valid_mlx = {"8bit", "bf16", "4bit"}
+    if BACKEND == "torch":
+        precision = req.precision if req.precision in valid_torch else "bf16"
+    else:
+        precision = req.precision if req.precision in valid_mlx else "8bit"
+
+    queue_items = []
+    for j in jobs:
+        p = GenerateParams(
+            title=j["title"],
+            style=j["style"],
+            lyrics=j["lyrics"],
+            cot=j["cot"],
+            precision=precision,
+            ode_steps=j["ode_steps"],
+            max_tokens=j["max_tokens"],
+            min_tokens=j["min_tokens"],
+            seed=j["seed"],
+            instrumental=j["instrumental"],
+            abc=j["abc"],
+            temperature=j["temperature"],
+            top_p=j["top_p"],
+            top_k=j["top_k"],
+            repetition_penalty=j["repetition_penalty"],
+            cfg_scale=j["cfg_scale"],
+            album_id=j["album_id"],
+            track_stem=j["track_stem"],
+            platform_tag=PLATFORM_TAG,
+        )
+        queue_items.append(
+            {
+                "params": p,
+                "album_title": j["album_title"],
+                "mode": j["mode"],
+            }
+        )
+
+    try:
+        snap = gen_manager.start_batch(queue_items, album_filter=req.album_id or None)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {
+        "job": snap,
+        "queued_count": len(queue_items),
+        "platform": PLATFORM_TAG,
+        "album_id": req.album_id or None,
+        "tracks": [
+            {
+                "album_id": j["album_id"],
+                "album_title": j["album_title"],
+                "track_stem": j["track_stem"],
+                "title": j["title"],
+                "mode": j["mode"],
+            }
+            for j in jobs
+        ],
+    }
 
 
 @app.get("/api/albums/{album_id}/tracks/{track_id}")

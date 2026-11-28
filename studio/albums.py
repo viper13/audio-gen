@@ -517,6 +517,8 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
 
         track_id = primary_ver["track_id"]
         available_platforms = [k for k in ("mac", "win", "linux") if k in versions]
+        is_platform_tracked = bool(available_platforms)
+        missing_for_host = bool(is_platform_tracked and (PLATFORM_TAG not in versions))
 
         entry: dict[str, Any] = {
             "id": f"{album_id}/{track_id}",
@@ -534,6 +536,7 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
             "versions": versions,
             "has_mac": "mac" in versions,
             "has_win": "win" in versions,
+            "missing_for_host": missing_for_host,
             "has_audio": True,
             "is_draft": False,
             "style": meta.get("style") or meta.get("genre") or "",
@@ -608,6 +611,7 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
             "versions": {},
             "has_mac": False,
             "has_win": False,
+            "missing_for_host": True,
             "has_audio": False,
             "is_draft": True,
             "style": meta.get("style") or meta.get("genre") or "",
@@ -659,6 +663,7 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
 
     latest_iso = datetime.fromtimestamp(latest_mtime, tz=timezone.utc).isoformat()
     earliest_iso = datetime.fromtimestamp(earliest_mtime or latest_mtime, tz=timezone.utc).isoformat()
+    missing_for_host_count = sum(1 for t in tracks if t.get("missing_for_host"))
 
     return {
         "id": album_id,
@@ -671,6 +676,7 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
         "draft_track_count": len(unmatched_txt_stems),
         "mac_track_count": mac_track_count,
         "win_track_count": win_track_count,
+        "missing_for_host_count": missing_for_host_count,
         "total_seconds": round(total_seconds, 2),
         "generated_at": latest_iso,
         "first_generated_at": earliest_iso,
@@ -848,3 +854,145 @@ def build_counterpart_generation_payload(
         "repetition_penalty": repetition_penalty,
         "cfg_scale": cfg_scale,
     }
+
+
+def collect_missing_album_jobs(
+    albums_dir: Path = ALBUMS_DIR,
+    album_id: str | None = None,
+    target_platform: str = PLATFORM_TAG,
+) -> list[dict[str, Any]]:
+    """Collect all tracks not yet generated on `target_platform`, ordered by album & track number."""
+    if not albums_dir.is_dir():
+        return []
+    base = albums_dir.resolve()
+
+    if album_id:
+        if not _is_safe_segment(album_id):
+            return []
+        cand = (base / album_id).resolve()
+        if cand.parent != base or not cand.is_dir():
+            return []
+        album_dirs = [cand]
+    else:
+        album_dirs = sorted(
+            (p for p in base.iterdir() if p.is_dir() and not p.name.startswith(".")),
+            key=lambda p: p.name.lower(),
+        )
+
+    jobs: list[dict[str, Any]] = []
+    for adir in album_dirs:
+        album_data = _scan_album_dir(adir, include_full_detail=True)
+        if album_data is None:
+            continue
+
+        alb_id = album_data["id"]
+        alb_title = album_data["title"]
+
+        ordered_tracks = sorted(
+            album_data["tracks"],
+            key=lambda t: (
+                t.get("track_num") if t.get("track_num") is not None else 9999,
+                str(t.get("txt_stem") or t.get("track_id") or "").lower(),
+            ),
+        )
+
+        for track in ordered_tracks:
+            has_audio = track.get("has_audio", True)
+            versions = track.get("versions") or {}
+
+            if not has_audio:
+                style = (track.get("style") or track.get("genre") or "").strip()
+                lyrics = track.get("lyrics") or ""
+                instrumental = bool(track.get("instrumental", False))
+                if not style or (not instrumental and not lyrics.strip()):
+                    continue
+
+                base_title = track.get("base_title") or track.get("title") or track.get("txt_stem") or "Untitled"
+                tnum = track.get("track_num")
+                full_title = (
+                    f"{tnum:02d} — {base_title}"
+                    if tnum is not None and not re.match(r"^\d+\s*[—–\-:]", base_title)
+                    else base_title
+                )[:120]
+
+                abc_text = track.get("abc")
+                raw_cot = str(track.get("cot") or "melody").lower()
+                if abc_text and abc_text.strip() and raw_cot != "off":
+                    cot = _infer_cot_for_abc(abc_text, raw_cot)
+                else:
+                    abc_text = None
+                    cot = raw_cot if raw_cot in {"full", "melody", "off"} else "melody"
+
+                ode_steps = max(1, min(64, int(track.get("ode_steps") or 32)))
+                max_tokens = max(200, min(9000, int(track.get("max_tokens") or 5000)))
+                seed = track.get("seed")
+
+                jobs.append(
+                    {
+                        "mode": "draft",
+                        "album_id": alb_id,
+                        "album_title": alb_title,
+                        "track_stem": track.get("txt_stem") or Path(track["track_id"]).stem,
+                        "source_platform": None,
+                        "title": full_title,
+                        "style": style,
+                        "lyrics": lyrics,
+                        "cot": cot,
+                        "abc": abc_text,
+                        "seed": int(seed) if seed is not None else None,
+                        "ode_steps": ode_steps,
+                        "max_tokens": max_tokens,
+                        "min_tokens": min(200, max_tokens),
+                        "instrumental": instrumental,
+                        "temperature": 1.0,
+                        "top_p": 0.95,
+                        "top_k": 100,
+                        "repetition_penalty": 1.2,
+                        "cfg_scale": None,
+                    }
+                )
+            else:
+                has_plat_versions = any(k in versions for k in ("mac", "win", "linux"))
+                if not has_plat_versions or target_platform in versions:
+                    continue
+
+                source_ver = None
+                for k in ("win", "mac", "linux"):
+                    if k != target_platform and k in versions:
+                        source_ver = versions[k]
+                        break
+                if source_ver is None:
+                    continue
+
+                cp = build_counterpart_generation_payload(alb_id, source_ver["track_id"], albums_dir=base)
+                if cp is None or not cp.get("style"):
+                    continue
+                if not cp.get("instrumental") and not (cp.get("lyrics") or "").strip():
+                    continue
+
+                jobs.append(
+                    {
+                        "mode": f"from_{cp['source_platform']}",
+                        "album_id": alb_id,
+                        "album_title": alb_title,
+                        "track_stem": cp["track_stem"],
+                        "source_platform": cp["source_platform"],
+                        "title": cp["title"],
+                        "style": cp["style"],
+                        "lyrics": cp["lyrics"],
+                        "cot": cp["cot"],
+                        "abc": cp["abc"],
+                        "seed": cp["seed"],
+                        "ode_steps": cp["ode_steps"],
+                        "max_tokens": cp["max_tokens"],
+                        "min_tokens": cp["min_tokens"],
+                        "instrumental": cp["instrumental"],
+                        "temperature": cp["temperature"],
+                        "top_p": cp["top_p"],
+                        "top_k": cp["top_k"],
+                        "repetition_penalty": cp["repetition_penalty"],
+                        "cfg_scale": cp["cfg_scale"],
+                    }
+                )
+
+    return jobs

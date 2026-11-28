@@ -524,6 +524,7 @@ class JobState:
     error: str | None = None
     song: dict | None = None
     params: dict = field(default_factory=dict)
+    batch: dict | None = None
 
     def to_dict(self) -> dict:
         elapsed = 0.0
@@ -546,11 +547,12 @@ class JobState:
             "error": self.error,
             "song": self.song,
             "params": self.params,
+            "batch": self.batch,
         }
 
 
 class GenerationManager:
-    """Manages a single serial YuE2 MLX generation worker with live progress & cancellation."""
+    """Manages serial single & batch-queue YuE2 generation with live progress, skip & cancellation."""
 
     def __init__(
         self,
@@ -566,6 +568,7 @@ class GenerationManager:
         self._lock = threading.Lock()
         self._state = JobState()
         self._cancel_event = threading.Event()
+        self._cancel_batch_event = threading.Event()
         self._worker_thread: threading.Thread | None = None
 
     def snapshot(self) -> dict:
@@ -583,16 +586,89 @@ class GenerationManager:
         with self._lock:
             return self._state.status == "running"
 
-    def cancel(self) -> dict:
+    def cancel(self, mode: str = "all") -> dict:
+        """Cancel current track ('track' skips to next in batch) or stop entire batch ('all')."""
         with self._lock:
             if self._state.status == "running":
                 self._cancel_event.set()
-                self._state.stage_label = "Cancelling generation..."
+                is_batch_active = bool(self._state.batch and self._state.batch.get("active"))
+                if mode == "track" and is_batch_active:
+                    self._state.stage_label = "Skipping current track..."
+                else:
+                    self._cancel_batch_event.set()
+                    self._state.stage_label = (
+                        "Stopping batch queue..." if is_batch_active else "Cancelling generation..."
+                    )
             snap = self._state.to_dict()
         self._emit("job", snap)
         return snap
 
+    def skip_current(self) -> dict:
+        return self.cancel(mode="track")
+
+    def _make_job_state_for_item(
+        self,
+        params: GenerateParams,
+        batch_info: dict | None = None,
+    ) -> tuple[str, JobState]:
+        ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        short = uuid.uuid4().hex[:6]
+        plat = (params.platform_tag or PLATFORM_TAG).strip().lower()
+        if plat not in {"mac", "win", "linux"}:
+            plat = PLATFORM_TAG
+        params.platform_tag = plat
+        song_id = f"{ts}-{_slugify(params.title or 'track')}-{plat}-{short}"
+        seed = params.seed if params.seed is not None else random.randint(1, 2**31 - 1)
+        params.seed = seed
+
+        init_label = (
+            "Initializing PyTorch CUDA pipeline (Win)..."
+            if BACKEND == "torch"
+            else "Initializing Apple Silicon MLX pipeline (Mac)..."
+        )
+        jstate = JobState(
+            job_id=uuid.uuid4().hex[:12],
+            song_id=song_id,
+            title=params.title.strip() or "Untitled Track",
+            status="running",
+            stage="loading",
+            stage_label=init_label,
+            overall_percent=2.0,
+            started_at=time.time(),
+            params={
+                "cot": params.cot,
+                "precision": params.precision,
+                "ode_steps": params.ode_steps,
+                "max_tokens": params.max_tokens,
+                "seed": seed,
+                "instrumental": params.instrumental,
+                "platform": plat,
+                "album_id": params.album_id,
+                "track_stem": params.track_stem,
+            },
+            batch=dict(batch_info) if batch_info is not None else None,
+        )
+        return song_id, jstate
+
     def start(self, params: GenerateParams) -> dict:
+        return self._start_queue(
+            [{"params": params, "album_title": None, "mode": "single"}],
+            is_batch=False,
+            album_filter=None,
+        )
+
+    def start_batch(self, items: list[dict[str, Any]], album_filter: str | None = None) -> dict:
+        if not items:
+            raise ValueError("No ungenerated tracks found to queue.")
+        return self._start_queue(items, is_batch=True, album_filter=album_filter)
+
+    def _start_queue(
+        self,
+        items: list[dict[str, Any]],
+        *,
+        is_batch: bool,
+        album_filter: str | None,
+    ) -> dict:
         model_info = inspect_models(self.model_dir, self.vae_dir)
         if not model_info["ready"]:
             raise RuntimeError(
@@ -601,49 +677,43 @@ class GenerationManager:
 
         with self._lock:
             if self._state.status == "running":
-                raise RuntimeError("A song is already being generated. Wait for it to finish or cancel it first.")
-
-            ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-            short = uuid.uuid4().hex[:6]
-            plat = (params.platform_tag or PLATFORM_TAG).strip().lower()
-            if plat not in {"mac", "win", "linux"}:
-                plat = PLATFORM_TAG
-            params.platform_tag = plat
-            song_id = f"{ts}-{_slugify(params.title or 'track')}-{plat}-{short}"
-            seed = params.seed if params.seed is not None else random.randint(1, 2**31 - 1)
-            params.seed = seed
+                raise RuntimeError("A song or batch queue is already running. Wait for it to finish or stop it first.")
 
             self._cancel_event = threading.Event()
-            init_label = (
-                "Initializing PyTorch CUDA pipeline (Win)..."
-                if BACKEND == "torch"
-                else "Initializing Apple Silicon MLX pipeline (Mac)..."
-            )
-            self._state = JobState(
-                job_id=uuid.uuid4().hex[:12],
-                song_id=song_id,
-                title=params.title.strip() or "Untitled Track",
-                status="running",
-                stage="loading",
-                stage_label=init_label,
-                overall_percent=2.0,
-                started_at=time.time(),
-                params={
-                    "cot": params.cot,
-                    "precision": params.precision,
-                    "ode_steps": params.ode_steps,
-                    "max_tokens": params.max_tokens,
-                    "seed": seed,
-                    "instrumental": params.instrumental,
-                    "platform": plat,
-                    "album_id": params.album_id,
-                    "track_stem": params.track_stem,
-                },
-            )
+            self._cancel_batch_event = threading.Event()
+
+            first_entry = items[0]
+            first_params: GenerateParams = first_entry["params"]
+            total = len(items)
+            batch_info: dict | None = None
+            if is_batch:
+                upcoming = [
+                    (it["params"].title.strip() or "Untitled")
+                    for it in items[1:6]
+                ]
+                batch_info = {
+                    "active": True,
+                    "is_batch": True,
+                    "total": total,
+                    "current_index": 1,
+                    "completed": 0,
+                    "failed": 0,
+                    "skipped": 0,
+                    "remaining": max(0, total - 1),
+                    "album_filter": album_filter,
+                    "current_album_id": first_params.album_id,
+                    "current_album_title": first_entry.get("album_title"),
+                    "current_mode": first_entry.get("mode", "draft"),
+                    "upcoming": upcoming,
+                    "errors": [],
+                }
+
+            first_song_id, jstate = self._make_job_state_for_item(first_params, batch_info=batch_info)
+            self._state = jstate
             self._worker_thread = threading.Thread(
-                target=self._run_job,
-                args=(params, song_id),
-                name=f"yue2-gen-{song_id}",
+                target=self._run_queue,
+                args=(items, is_batch, album_filter, first_song_id),
+                name=f"yue2-queue-{first_song_id}",
                 daemon=True,
             )
             self._worker_thread.start()
@@ -695,7 +765,173 @@ class GenerationManager:
             snap = self._state.to_dict()
         self._emit("job", snap)
 
-    def _run_job(self, params: GenerateParams, song_id: str) -> None:
+    def _run_queue(
+        self,
+        items: list[dict[str, Any]],
+        is_batch: bool,
+        album_filter: str | None,
+        first_song_id: str,
+    ) -> None:
+        total = len(items)
+        completed_count = 0
+        failed_count = 0
+        skipped_count = 0
+        errors: list[dict[str, str]] = []
+        last_song_entry: dict | None = None
+
+        for idx, entry in enumerate(items, start=1):
+            if self._cancel_batch_event.is_set():
+                break
+
+            params: GenerateParams = entry["params"]
+            if idx == 1:
+                song_id = first_song_id
+            else:
+                with self._lock:
+                    self._cancel_event = threading.Event()
+                    batch_info = None
+                    if is_batch:
+                        upcoming = [
+                            (it["params"].title.strip() or "Untitled")
+                            for it in items[idx: idx + 5]
+                        ]
+                        batch_info = {
+                            "active": True,
+                            "is_batch": True,
+                            "total": total,
+                            "current_index": idx,
+                            "completed": completed_count,
+                            "failed": failed_count,
+                            "skipped": skipped_count,
+                            "remaining": max(0, total - idx),
+                            "album_filter": album_filter,
+                            "current_album_id": params.album_id,
+                            "current_album_title": entry.get("album_title"),
+                            "current_mode": entry.get("mode", "draft"),
+                            "upcoming": upcoming,
+                            "errors": list(errors),
+                        }
+                    song_id, jstate = self._make_job_state_for_item(params, batch_info=batch_info)
+                    self._state = jstate
+                    snap = self._state.to_dict()
+                self._emit("job", snap)
+
+            outcome, song_entry, album_export, err_msg = self._execute_single_song(params, song_id)
+
+            if outcome == "completed":
+                completed_count += 1
+                last_song_entry = song_entry
+                plat = (params.platform_tag or PLATFORM_TAG).strip().lower()
+                more_in_batch = is_batch and idx < total and not self._cancel_batch_event.is_set()
+                if not is_batch:
+                    with self._lock:
+                        self._state.status = "completed"
+                        self._state.stage = "completed"
+                        self._state.stage_label = "Song ready!"
+                        self._state.overall_percent = 100.0
+                        self._state.finished_at = time.time()
+                        self._state.song = song_entry
+                        snap = self._state.to_dict()
+                    self._emit("job", snap)
+                else:
+                    with self._lock:
+                        if self._state.batch is not None:
+                            self._state.batch["completed"] = completed_count
+                        self._state.song = song_entry
+                        snap = self._state.to_dict()
+                    self._emit("job", snap)
+
+                self._emit(
+                    "songs_updated",
+                    {
+                        "song_id": song_id,
+                        "platform": plat,
+                        "album_id": album_export.get("album_id") if album_export else None,
+                        "album_track_id": album_export.get("album_track_id") if album_export else None,
+                        "batch_active": more_in_batch,
+                        "batch_completed": completed_count,
+                        "batch_total": total if is_batch else 1,
+                    },
+                )
+
+            elif outcome == "cancelled":
+                if self._cancel_batch_event.is_set() or not is_batch:
+                    if not is_batch:
+                        with self._lock:
+                            self._state.status = "cancelled"
+                            self._state.stage = "idle"
+                            self._state.stage_label = "Generation cancelled"
+                            self._state.finished_at = time.time()
+                            snap = self._state.to_dict()
+                        self._emit("job", snap)
+                    break
+                else:
+                    skipped_count += 1
+
+            elif outcome == "failed":
+                failed_count += 1
+                errors.append({"title": params.title.strip() or song_id, "error": err_msg or "Unknown error"})
+                errors = errors[-20:]
+                if not is_batch:
+                    with self._lock:
+                        self._state.status = "failed"
+                        self._state.stage = "idle"
+                        self._state.stage_label = "Generation failed"
+                        self._state.error = err_msg
+                        self._state.finished_at = time.time()
+                        snap = self._state.to_dict()
+                    self._emit("job", snap)
+                    return
+
+        if is_batch:
+            was_stopped = self._cancel_batch_event.is_set()
+            with self._lock:
+                final_batch = {
+                    "active": False,
+                    "is_batch": True,
+                    "total": total,
+                    "current_index": min(total, completed_count + failed_count + skipped_count),
+                    "completed": completed_count,
+                    "failed": failed_count,
+                    "skipped": skipped_count,
+                    "remaining": 0,
+                    "album_filter": album_filter,
+                    "current_album_id": None,
+                    "current_album_title": None,
+                    "current_mode": None,
+                    "upcoming": [],
+                    "errors": list(errors),
+                }
+                self._state.batch = final_batch
+                self._state.finished_at = time.time()
+                self._state.song = last_song_entry
+                if was_stopped:
+                    self._state.status = "cancelled"
+                    self._state.stage = "idle"
+                    self._state.stage_label = f"Batch stopped ({completed_count}/{total} generated)"
+                elif completed_count == 0 and failed_count > 0:
+                    self._state.status = "failed"
+                    self._state.stage = "idle"
+                    self._state.stage_label = f"Batch failed ({failed_count}/{total} errors)"
+                    self._state.error = errors[-1]["error"] if errors else "Batch generation failed"
+                else:
+                    self._state.status = "completed"
+                    self._state.stage = "completed"
+                    self._state.overall_percent = 100.0
+                    parts = [f"{completed_count}/{total} generated"]
+                    if skipped_count:
+                        parts.append(f"{skipped_count} skipped")
+                    if failed_count:
+                        parts.append(f"{failed_count} failed")
+                    self._state.stage_label = f"Batch finished ({', '.join(parts)})"
+                snap = self._state.to_dict()
+            self._emit("job", snap)
+
+    def _execute_single_song(
+        self,
+        params: GenerateParams,
+        song_id: str,
+    ) -> tuple[str, dict | None, dict | None, str | None]:
         destination = self.outputs_dir / song_id
         effective_precision = params.precision
         try:
@@ -935,35 +1171,12 @@ class GenerationManager:
             )
 
             song_entry = get_song_detail(song_id, self.outputs_dir)
-            with self._lock:
-                self._state.status = "completed"
-                self._state.stage = "completed"
-                self._state.stage_label = "Song ready!"
-                self._state.overall_percent = 100.0
-                self._state.finished_at = time.time()
-                self._state.song = song_entry
-                snap = self._state.to_dict()
-            self._emit("job", snap)
-            self._emit(
-                "songs_updated",
-                {
-                    "song_id": song_id,
-                    "platform": plat,
-                    "album_id": album_export.get("album_id"),
-                    "album_track_id": album_export.get("album_track_id"),
-                },
-            )
+            return "completed", song_entry, album_export, None
 
         except InterruptedError:
             if destination.exists():
                 shutil.rmtree(destination, ignore_errors=True)
-            with self._lock:
-                self._state.status = "cancelled"
-                self._state.stage = "idle"
-                self._state.stage_label = "Generation cancelled"
-                self._state.finished_at = time.time()
-                snap = self._state.to_dict()
-            self._emit("job", snap)
+            return "cancelled", None, None, None
 
         except Exception as exc:
             if destination.exists():
@@ -980,14 +1193,7 @@ class GenerationManager:
                         f"{msg}. Tip for 16 GB Apple M1: close heavy browser tabs/apps, "
                         "use 8-bit precision, 8 ODE steps, and shorter max tokens (600–1200)."
                     )
-            with self._lock:
-                self._state.status = "failed"
-                self._state.stage = "idle"
-                self._state.stage_label = "Generation failed"
-                self._state.error = msg
-                self._state.finished_at = time.time()
-                snap = self._state.to_dict()
-            self._emit("job", snap)
+            return "failed", None, None, msg
 
         finally:
             gc.collect()

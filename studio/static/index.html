@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>YuE2 MLX Studio — Local AI Song Creation &amp; Music Analysis</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261128c" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261128d" />
 </head>
 <body>
   <div class="app-shell">
@@ -257,8 +257,20 @@
             </div>
             <div class="job-right-actions">
               <span id="jobElapsed" class="mono muted">0.0s</span>
+              <button id="skipJobBtn" class="btn-secondary btn-compact hidden" type="button" title="Skip current track and continue batch queue">⏭ Skip</button>
               <button id="cancelJobBtn" class="btn-danger btn-compact hidden" type="button">Cancel</button>
             </div>
+          </div>
+
+          <div id="batchQueueBanner" class="batch-queue-banner hidden">
+            <div class="batch-banner-top">
+              <div class="batch-banner-left">
+                <span id="batchProgressPill" class="badge badge-accent mono">Batch 1 / 1</span>
+                <span id="batchAlbumLabel" class="batch-album-label muted"></span>
+              </div>
+              <span id="batchCountsLabel" class="mono muted">0 done</span>
+            </div>
+            <div id="batchUpcomingRow" class="batch-upcoming muted hidden"></div>
           </div>
 
           <div class="stepper" id="jobStepper">
@@ -290,6 +302,7 @@
               <p class="muted">Grouped by album · newest on top · click an album to collapse/expand</p>
             </div>
             <div class="library-toolbar">
+              <button id="generateAllMissingBtn" class="btn-batch btn-compact hidden" type="button" title="Sequentially generate all tracks not yet generated for this platform">⚡ Generate All Missing</button>
               <div id="platformPrefGroup" class="version-segmented" role="group" aria-label="Preferred playback version">
                 <button type="button" class="ver-seg-btn active" data-plat="auto" title="Prefer current OS version or newest">Auto</button>
                 <button type="button" class="ver-seg-btn" data-plat="mac" title="Prefer macOS (MLX) version when available">🍎 Mac</button>
@@ -581,6 +594,6 @@
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/app.js?v=20261128c"></script>
+  <script src="/static/app.js?v=20261128d"></script>
 </body>
 </html>

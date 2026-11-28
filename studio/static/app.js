@@ -156,6 +156,85 @@
     }
   }
 
+  function computeMissingCountForScope(albumId = "all") {
+    if (!state.albums || !state.albums.length) return 0;
+    if (albumId && albumId !== "all") {
+      const alb = state.albums.find((a) => a.id === albumId);
+      return alb ? Number(alb.missing_for_host_count || 0) : 0;
+    }
+    return state.albums.reduce((sum, a) => sum + Number(a.missing_for_host_count || 0), 0);
+  }
+
+  function syncBatchButtons() {
+    const btn = $("generateAllMissingBtn");
+    if (!btn) return;
+    const scopeId = state.selectedAlbumId || "all";
+    const missingCount = computeMissingCountForScope(scopeId);
+    const jobRunning = Boolean(state.job && state.job.status === "running");
+    const batchActive = Boolean(jobRunning && state.job.batch && state.job.batch.active);
+    const analysisRunning = Boolean(state.analysisJob && state.analysisJob.status === "running");
+    const modelsReady = Boolean(state.models && state.models.ready);
+    const plat = getHostPlatformTag();
+    const icon = platformIcon(plat);
+    const lbl = platformLabel(plat);
+
+    if (missingCount <= 0 && !batchActive) {
+      btn.classList.add("hidden");
+      return;
+    }
+    btn.classList.remove("hidden");
+
+    if (batchActive) {
+      const b = state.job.batch;
+      btn.disabled = true;
+      btn.textContent = `⏳ Batch ${b.current_index}/${b.total} (_${plat})`;
+      btn.title = "Sequential batch queue is currently running";
+    } else if (jobRunning || analysisRunning) {
+      btn.disabled = true;
+      btn.textContent = `⚡ ${icon} Generate Missing (${missingCount})`;
+      btn.title = "Wait for current GPU job to finish first";
+    } else if (!modelsReady) {
+      btn.disabled = true;
+      btn.textContent = `⚡ ${icon} Generate Missing (${missingCount})`;
+      btn.title = "Download YuE2-3B weights first";
+    } else {
+      btn.disabled = false;
+      if (scopeId !== "all") {
+        btn.textContent = `⚡ ${icon} Generate Album Missing (${missingCount})`;
+        btn.title = `Sequentially generate all ${missingCount} ungenerated _${plat} track(s) in this album`;
+      } else {
+        btn.textContent = `⚡ ${icon} Generate All Missing (${missingCount})`;
+        btn.title = `Sequentially generate all ${missingCount} ungenerated _${plat} track(s) across all albums`;
+      }
+    }
+  }
+
+  async function triggerBatchGenerateMissing(albumId = null) {
+    const desiredPrecision = $("precisionSelect") ? $("precisionSelect").value : null;
+    try {
+      const resp = await api("/api/albums/generate-missing", {
+        method: "POST",
+        body: JSON.stringify({
+          album_id: albumId || null,
+          precision: desiredPrecision,
+        }),
+      });
+      if (resp.job) {
+        renderJob(resp.job);
+      }
+      syncBatchButtons();
+      switchTab("create");
+      const jobPanel = $("jobPanel");
+      if (jobPanel) jobPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      toast(
+        `Queued ${resp.queued_count} ungenerated track(s) in a row for _${resp.platform || getHostPlatformTag()}`,
+        "ok"
+      );
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
   function resolveTrackVersion(track, explicitVerKey = null) {
     const versions = (track && track.versions) || {};
     if (explicitVerKey && versions[explicitVerKey]) return versions[explicitVerKey];
@@ -587,8 +666,44 @@
     $("jobProgressBar").style.width = `${job.overall_percent ?? 0}%`;
 
     const isRunning = job.status === "running";
+    const batch = job.batch && job.batch.is_batch ? job.batch : null;
+    const isBatchActive = Boolean(isRunning && batch && batch.active);
+
     $("jobEq").classList.toggle("paused", !isRunning);
     $("cancelJobBtn").classList.toggle("hidden", !isRunning);
+    $("cancelJobBtn").textContent = isBatchActive ? "Stop Batch" : "Cancel";
+    if ($("skipJobBtn")) {
+      $("skipJobBtn").classList.toggle("hidden", !(isBatchActive && batch.remaining > 0));
+    }
+
+    const batchBanner = $("batchQueueBanner");
+    if (batchBanner) {
+      batchBanner.classList.toggle("hidden", !batch);
+      if (batch) {
+        $("batchProgressPill").textContent = batch.active
+          ? `Queue ${batch.current_index} / ${batch.total}`
+          : `Batch ${batch.completed} / ${batch.total}`;
+        $("batchAlbumLabel").textContent = batch.current_album_title
+          ? `${batch.current_album_title}`
+          : batch.album_filter
+          ? `albums/${batch.album_filter}`
+          : "All Albums";
+        const countBits = [`${batch.completed} done`];
+        if (batch.skipped > 0) countBits.push(`${batch.skipped} skipped`);
+        if (batch.failed > 0) countBits.push(`${batch.failed} failed`);
+        if (batch.active && batch.remaining > 0) countBits.push(`${batch.remaining} queued`);
+        $("batchCountsLabel").textContent = countBits.join(" · ");
+
+        const upRow = $("batchUpcomingRow");
+        if (batch.active && Array.isArray(batch.upcoming) && batch.upcoming.length > 0) {
+          upRow.classList.remove("hidden");
+          upRow.textContent = `Up next: ${batch.upcoming.join("  →  ")}`;
+        } else {
+          upRow.classList.add("hidden");
+          upRow.textContent = "";
+        }
+      }
+    }
 
     const parts = [];
     if (job.completed) {
@@ -613,12 +728,17 @@
     if (job.status === "failed" && job.error) {
       errEl.textContent = job.error;
       errEl.classList.remove("hidden");
+    } else if (batch && Array.isArray(batch.errors) && batch.errors.length > 0) {
+      const latestErr = batch.errors[batch.errors.length - 1];
+      errEl.textContent = `${batch.errors.length} track error(s) — latest (${latestErr.title}): ${latestErr.error}`;
+      errEl.classList.remove("hidden");
     } else {
       errEl.classList.add("hidden");
     }
 
     syncGenerateButton();
     syncAnalyzeButton();
+    syncBatchButtons();
   }
 
   function syncGenerateButton() {
@@ -744,6 +864,7 @@
       syncPlatformPrefButtons();
       renderAlbumTabs();
       renderAlbumList();
+      syncBatchButtons();
     } catch (err) {
       console.error(err);
     }
@@ -805,6 +926,7 @@
       state.selectedAlbumId = "all";
       renderAlbumTabs();
       renderAlbumList();
+      syncBatchButtons();
     });
     tabsEl.appendChild(allBtn);
 
@@ -826,6 +948,7 @@
         state.collapsedAlbums.delete(album.id);
         renderAlbumTabs();
         renderAlbumList();
+        syncBatchButtons();
       });
       tabsEl.appendChild(btn);
     });
@@ -1006,6 +1129,34 @@
         toggleAlbumCollapse(album.id);
       });
 
+      const albumMissingCount = Number(album.missing_for_host_count || 0);
+      const gpuBusyNow = Boolean(
+        (state.job && state.job.status === "running") ||
+          (state.analysisJob && state.analysisJob.status === "running")
+      );
+      const modelsReadyNow = Boolean(state.models && state.models.ready);
+      const hostPlatNow = getHostPlatformTag();
+
+      headerActions.appendChild(collapseBtn);
+
+      if (albumMissingCount > 0) {
+        const genAlbBtn = document.createElement("button");
+        genAlbBtn.type = "button";
+        genAlbBtn.className = "btn-batch btn-compact";
+        genAlbBtn.disabled = gpuBusyNow || !modelsReadyNow;
+        genAlbBtn.textContent = `⚡ ${platformIcon(hostPlatNow)} Generate (${albumMissingCount})`;
+        genAlbBtn.title = gpuBusyNow
+          ? "GPU is currently busy"
+          : !modelsReadyNow
+          ? "Download YuE2-3B weights first"
+          : `Sequentially generate all ${albumMissingCount} ungenerated _${hostPlatNow} track(s) in "${album.title}"`;
+        genAlbBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          triggerBatchGenerateMissing(album.id);
+        });
+        headerActions.appendChild(genAlbBtn);
+      }
+
       if (playableAlbumTracks.length > 0) {
         const playAlbumBtn = document.createElement("button");
         playAlbumBtn.type = "button";
@@ -1021,7 +1172,7 @@
             playFromQueue(queue, 0);
           }
         });
-        headerActions.append(collapseBtn, playAlbumBtn);
+        headerActions.appendChild(playAlbumBtn);
       } else if (tracks.length > 0) {
         const loadFirstBtn = document.createElement("button");
         loadFirstBtn.type = "button";
@@ -1032,9 +1183,7 @@
           ev.stopPropagation();
           loadAlbumTrackIntoStudio(tracks[0], false);
         });
-        headerActions.append(collapseBtn, loadFirstBtn);
-      } else {
-        headerActions.append(collapseBtn);
+        headerActions.appendChild(loadFirstBtn);
       }
 
       header.append(headerMeta, headerActions);
@@ -1974,7 +2123,11 @@
       const payload = JSON.parse(e.data);
       await refreshAlbums();
       if (payload.song_id) {
-        playGeneratedSongById(payload.song_id, payload.album_id || null, payload.album_track_id || null);
+        const isMidBatch = Boolean(payload.batch_active || (payload.batch_total && payload.batch_total > 1));
+        const playerIdle = !state.currentTrack || audioEl.paused;
+        if (!isMidBatch || (playerIdle && payload.batch_completed === 1)) {
+          playGeneratedSongById(payload.song_id, payload.album_id || null, payload.album_track_id || null);
+        }
       }
     });
     es.addEventListener("analyses_updated", (e) => {
@@ -1996,12 +2149,30 @@
   $("topDownloadBtn").addEventListener("click", triggerDownload);
   $("cancelJobBtn").addEventListener("click", async () => {
     try {
+      const isBatchActive = Boolean(state.job && state.job.batch && state.job.batch.active);
       await api("/api/jobs/cancel", { method: "POST" });
-      toast("Cancelling generation...", "info");
+      toast(isBatchActive ? "Stopping batch queue..." : "Cancelling generation...", "info");
     } catch (err) {
       toast(err.message, "error");
     }
   });
+  if ($("skipJobBtn")) {
+    $("skipJobBtn").addEventListener("click", async () => {
+      try {
+        await api("/api/jobs/skip", { method: "POST" });
+        toast("Skipping current track and advancing to next in queue...", "info");
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+  }
+  if ($("generateAllMissingBtn")) {
+    $("generateAllMissingBtn").addEventListener("click", () => {
+      const scopeAlbum =
+        state.selectedAlbumId && state.selectedAlbumId !== "all" ? state.selectedAlbumId : null;
+      triggerBatchGenerateMissing(scopeAlbum);
+    });
+  }
 
   // Analysis Upload & Controls
   const dropZone = $("dropZone");
