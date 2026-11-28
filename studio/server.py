@@ -16,7 +16,12 @@ from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .albums import get_album_track_detail, list_albums, resolve_album_track_path
+from .albums import (
+    build_counterpart_generation_payload,
+    get_album_track_detail,
+    list_albums,
+    resolve_album_track_path,
+)
 from .analyzer import (
     ALLOWED_AUDIO_EXTS,
     ANALYSES_DIR,
@@ -26,7 +31,18 @@ from .analyzer import (
     get_analysis_detail,
     list_analyses,
 )
-from .config import ALBUMS_DIR, DEFAULT_MODEL_DIR, DEFAULT_VAE_DIR, OUTPUTS_DIR, STATIC_DIR, TMP_DIR, get_system_status
+from .config import (
+    ALBUMS_DIR,
+    BACKEND,
+    DEFAULT_MODEL_DIR,
+    DEFAULT_VAE_DIR,
+    OUTPUTS_DIR,
+    PLATFORM_LABELS,
+    PLATFORM_TAG,
+    STATIC_DIR,
+    TMP_DIR,
+    get_system_status,
+)
 from .generator import (
     GenerateParams,
     GenerationManager,
@@ -88,6 +104,13 @@ class GenerateRequest(BaseModel):
     top_k: int = Field(default=100, ge=1, le=500)
     repetition_penalty: float = Field(default=1.2, gt=0.0, le=3.0)
     cfg_scale: float | None = Field(default=None, ge=0.0, le=20.0)
+    album_id: str | None = Field(default=None, max_length=120)
+    track_stem: str | None = Field(default=None, max_length=160)
+
+
+class CounterpartGenerateRequest(BaseModel):
+    source_track_id: str = Field(..., min_length=1, max_length=200)
+    precision: Literal["8bit", "bf16", "4bit", "fp8"] | None = None
 
 
 broker = EventBroker()
@@ -196,6 +219,8 @@ async def api_generate(req: GenerateRequest) -> dict:
         top_k=req.top_k,
         repetition_penalty=req.repetition_penalty,
         cfg_scale=req.cfg_scale,
+        album_id=req.album_id,
+        track_stem=req.track_stem,
     )
     try:
         return gen_manager.start(params)
@@ -232,6 +257,94 @@ async def api_album_track_audio(album_id: str, track_id: str) -> FileResponse:
         raise HTTPException(status_code=404, detail="Album audio not found")
     audio_path, media_type = resolved
     return FileResponse(audio_path, media_type=media_type, filename=f"{album_id}-{audio_path.name}")
+
+
+@app.post("/api/albums/{album_id}/generate-counterpart")
+async def api_album_generate_counterpart(album_id: str, req: CounterpartGenerateRequest) -> dict:
+    if analysis_manager.is_running():
+        raise HTTPException(
+            status_code=409,
+            detail="An audio analysis job is currently using the GPU. Wait for it to finish or cancel it first.",
+        )
+
+    payload = build_counterpart_generation_payload(album_id, req.source_track_id, ALBUMS_DIR)
+    if payload is None:
+        raise HTTPException(status_code=404, detail="Source platform track not found")
+
+    source_plat = payload.get("source_platform")
+    target_plat = PLATFORM_TAG
+    if source_plat == target_plat:
+        target_other = "mac" if source_plat == "win" else "win"
+        other_label = PLATFORM_LABELS.get(target_other, target_other.upper())
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"This track is already a {PLATFORM_LABELS.get(source_plat, str(source_plat))} output. "
+                f"Start YuE2 Studio on {other_label} to generate the _{target_other} version."
+            ),
+        )
+
+    if not payload["style"]:
+        raise HTTPException(status_code=400, detail="Source track has no style prompt metadata to generate from.")
+    if not payload["instrumental"] and not payload["lyrics"].strip():
+        raise HTTPException(status_code=400, detail="Source track has no lyrics metadata to generate from.")
+
+    valid_torch = {"bf16", "fp8"}
+    valid_mlx = {"8bit", "bf16", "4bit"}
+    if BACKEND == "torch":
+        precision = req.precision if req.precision in valid_torch else "bf16"
+    else:
+        precision = req.precision if req.precision in valid_mlx else "8bit"
+
+    params = GenerateParams(
+        title=payload["title"],
+        style=payload["style"],
+        lyrics=payload["lyrics"],
+        cot=payload["cot"],
+        precision=precision,
+        ode_steps=payload["ode_steps"],
+        max_tokens=payload["max_tokens"],
+        min_tokens=payload["min_tokens"],
+        seed=payload["seed"],
+        instrumental=payload["instrumental"],
+        abc=payload["abc"],
+        temperature=payload["temperature"],
+        top_p=payload["top_p"],
+        top_k=payload["top_k"],
+        repetition_penalty=payload["repetition_penalty"],
+        cfg_scale=payload["cfg_scale"],
+        album_id=payload["album_id"],
+        track_stem=payload["track_stem"],
+        platform_tag=target_plat,
+    )
+    try:
+        job = gen_manager.start(params)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {
+        "job": job,
+        "counterpart": {
+            "album_id": payload["album_id"],
+            "track_stem": payload["track_stem"],
+            "source_platform": source_plat,
+            "target_platform": target_plat,
+            "used_abc": payload["used_abc"],
+            "used_sidecar": payload["used_sidecar"],
+            "title": payload["title"],
+            "style": payload["style"],
+            "lyrics": payload["lyrics"],
+            "cot": payload["cot"],
+            "ode_steps": payload["ode_steps"],
+            "max_tokens": payload["max_tokens"],
+            "seed": params.seed,
+            "instrumental": payload["instrumental"],
+            "abc": payload["abc"],
+            "precision": precision,
+        },
+    }
 
 
 @app.get("/api/songs")

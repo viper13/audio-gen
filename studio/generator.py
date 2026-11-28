@@ -11,6 +11,7 @@ from pathlib import Path
 import random
 import re
 import shutil
+import subprocess
 import threading
 import time
 from typing import Any, Callable
@@ -19,18 +20,173 @@ import uuid
 os.environ.setdefault("MLX_ENABLE_TF32", "0")
 
 from .config import (
+    ALBUMS_DIR,
     BACKEND,
     DEFAULT_MODEL_DIR,
     DEFAULT_VAE_DIR,
     OUTPUTS_DIR,
+    PLATFORM_LABELS,
+    PLATFORM_TAG,
     compute_safe_memory_budget_gib,
 )
 from .model_manager import inspect_models
 
+_PLATFORM_SUFFIX_RE = re.compile(r"[_-](mac|macos|mlx|win|windows|cuda|linux)$", re.IGNORECASE)
+
 
 def _slugify(text: str, fallback: str = "song") -> str:
     cleaned = re.sub(r"[^A-Za-z0-9]+", "-", text.strip()).strip("-").lower()
+    cleaned = _PLATFORM_SUFFIX_RE.sub("", cleaned).strip("-")
     return (cleaned[:40] or fallback).strip("-") or fallback
+
+
+def _sanitize_stem(text: str, fallback: str = "track") -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", text.strip()).strip("_-")
+    cleaned = re.sub(r"_+", "_", cleaned)
+    cleaned = _PLATFORM_SUFFIX_RE.sub("", cleaned).strip("_-")
+    return (cleaned[:80] or fallback).strip("_-") or fallback
+
+
+def _is_safe_album_id(album_id: str) -> bool:
+    return (
+        bool(album_id)
+        and album_id not in {".", ".."}
+        and "/" not in album_id
+        and "\\" not in album_id
+        and not album_id.startswith(".")
+        and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}", album_id))
+    )
+
+
+def _find_ffmpeg() -> str | None:
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    for candidate in (
+        "/opt/homebrew/bin/ffmpeg",
+        "/usr/local/bin/ffmpeg",
+        r"C:\ffmpeg\ffmpeg.exe",
+        r"C:\ffmpeg\bin\ffmpeg.exe",
+    ):
+        if Path(candidate).is_file():
+            return candidate
+    return None
+
+
+def _export_song_to_album(
+    *,
+    flac_path: Path,
+    score_path: Path,
+    params: "GenerateParams",
+    platform_tag: str,
+    effective_precision: str = "bf16",
+    audio_seconds: float | None = None,
+    albums_dir: Path = ALBUMS_DIR,
+) -> dict[str, str | None]:
+    album_id = (params.album_id or "").strip()
+    if not _is_safe_album_id(album_id):
+        return {"album_id": None, "track_stem": None, "album_track_id": None}
+
+    base_albums = albums_dir.resolve()
+    album_dir = (base_albums / album_id).resolve()
+    if album_dir.parent != base_albums:
+        return {"album_id": None, "track_stem": None, "album_track_id": None}
+    album_dir.mkdir(parents=True, exist_ok=True)
+
+    raw_stem = (params.track_stem or "").strip()
+    if raw_stem.lower().endswith((".txt", ".mp3", ".flac", ".wav", ".m4a", ".ogg", ".opus")):
+        raw_stem = Path(raw_stem).stem
+    base_stem = _sanitize_stem(raw_stem or _slugify(params.title or "track").replace("-", "_"))
+    suffixed_stem = f"{base_stem}_{platform_tag}"
+
+    ffmpeg_bin = _find_ffmpeg()
+    audio_dest: Path
+    if ffmpeg_bin:
+        audio_dest = album_dir / f"{suffixed_stem}.mp3"
+        subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-loglevel",
+                "error",
+                "-i",
+                str(flac_path),
+                "-vn",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-b:a",
+                "320k",
+                str(audio_dest),
+            ],
+            check=True,
+        )
+    else:
+        audio_dest = album_dir / f"{suffixed_stem}.flac"
+        shutil.copy2(flac_path, audio_dest)
+
+    abc_dest = album_dir / f"{suffixed_stem}.abc"
+    if score_path.is_file() and score_path.stat().st_size > 0:
+        shutil.copy2(score_path, abc_dest)
+
+    sidecar_dest = album_dir / f"{suffixed_stem}.json"
+    sidecar_payload = {
+        "title": params.title.strip() or base_stem,
+        "platform": platform_tag,
+        "backend": BACKEND,
+        "precision": effective_precision,
+        "style": params.style.strip(),
+        "lyrics": params.lyrics.strip(),
+        "cot": params.cot,
+        "seed": params.seed,
+        "ode_steps": int(params.ode_steps),
+        "max_tokens": int(params.max_tokens),
+        "min_tokens": int(min(params.min_tokens, params.max_tokens)),
+        "instrumental": bool(params.instrumental),
+        "temperature": float(params.temperature),
+        "top_p": float(params.top_p),
+        "top_k": int(params.top_k),
+        "repetition_penalty": float(params.repetition_penalty),
+        "cfg_scale": float(params.cfg_scale) if params.cfg_scale is not None else None,
+        "audio_file": audio_dest.name,
+        "abc_file": abc_dest.name if abc_dest.is_file() else None,
+        "audio_seconds": round(float(audio_seconds), 2) if audio_seconds is not None else None,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    sidecar_dest.write_text(
+        json.dumps(sidecar_payload, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+    txt_dest = album_dir / f"{base_stem}.txt"
+    if not txt_dest.is_file():
+        inst_flag = "Yes" if params.instrumental else "No"
+        score_label = {"full": "Full Score", "melody": "Melody Lead", "off": "Direct"}.get(params.cot, "Melody Lead")
+        seed_line = f"\n- Seed         : {params.seed}" if params.seed is not None else ""
+        txt_body = (
+            "============================================================\n"
+            f"ALBUM:  {album_id.replace('-', ' ').title()}\n"
+            "ARTIST: SVITLO\n"
+            f"TRACK:  {params.title.strip() or base_stem}\n"
+            "============================================================\n\n"
+            "[STYLE PROMPT]\n"
+            f"{params.style.strip()}\n\n"
+            "[YUE2 STUDIO SETTINGS]\n"
+            f"- Instrumental : {inst_flag}\n"
+            f"- Score Mode   : {score_label}\n"
+            f"- ODE Steps    : {params.ode_steps}\n"
+            f"- Max Tokens   : {params.max_tokens}{seed_line}\n\n"
+            "[LYRICS]\n"
+            f"{params.lyrics.strip()}\n"
+        )
+        txt_dest.write_text(txt_body, encoding="utf-8")
+
+    return {
+        "album_id": album_id,
+        "track_stem": base_stem,
+        "album_track_id": audio_dest.name,
+    }
 
 
 def _format_style_instrumental(style: str) -> str:
@@ -62,6 +218,9 @@ class GenerateParams:
     repetition_penalty: float = 1.2
     cfg_scale: float | None = None
     memory_budget_gib: float | None = None
+    album_id: str | None = None
+    track_stem: str | None = None
+    platform_tag: str | None = None
 
 
 class _ProgressStageProxy:
@@ -271,9 +430,25 @@ def _read_song_entry(song_dir: Path) -> dict | None:
     score_path = song_dir / "score.abc"
     has_abc = score_path.is_file() and score_path.stat().st_size > 0
 
+    plat = (studio_meta.get("platform") or "").strip().lower()
+    if plat not in {"mac", "win", "linux"}:
+        cfg_backend = (config_data.get("backend") or "").strip().lower()
+        name_low = song_dir.name.lower()
+        if "-mac-" in name_low or name_low.endswith("-mac") or cfg_backend == "mlx":
+            plat = "mac"
+        elif "-win-" in name_low or name_low.endswith("-win") or cfg_backend == "torch":
+            plat = "win"
+        else:
+            plat = PLATFORM_TAG
+
     return {
         "id": song_dir.name,
         "title": studio_meta.get("title") or request_data.get("id") or song_dir.name,
+        "platform": plat,
+        "platform_label": PLATFORM_LABELS.get(plat, plat.upper()),
+        "album_id": studio_meta.get("album_id"),
+        "track_stem": studio_meta.get("track_stem"),
+        "album_track_id": studio_meta.get("album_track_id"),
         "style": request_data.get("style", ""),
         "lyrics": request_data.get("lyrics", ""),
         "cot": request_data.get("cot") or config_data.get("cot") or "full",
@@ -430,15 +605,19 @@ class GenerationManager:
 
             ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
             short = uuid.uuid4().hex[:6]
-            song_id = f"{ts}-{_slugify(params.title or 'track')}-{short}"
+            plat = (params.platform_tag or PLATFORM_TAG).strip().lower()
+            if plat not in {"mac", "win", "linux"}:
+                plat = PLATFORM_TAG
+            params.platform_tag = plat
+            song_id = f"{ts}-{_slugify(params.title or 'track')}-{plat}-{short}"
             seed = params.seed if params.seed is not None else random.randint(1, 2**31 - 1)
             params.seed = seed
 
             self._cancel_event = threading.Event()
             init_label = (
-                "Initializing PyTorch CUDA pipeline..."
+                "Initializing PyTorch CUDA pipeline (Win)..."
                 if BACKEND == "torch"
-                else "Initializing Apple Silicon MLX pipeline..."
+                else "Initializing Apple Silicon MLX pipeline (Mac)..."
             )
             self._state = JobState(
                 job_id=uuid.uuid4().hex[:12],
@@ -456,6 +635,9 @@ class GenerationManager:
                     "max_tokens": params.max_tokens,
                     "seed": seed,
                     "instrumental": params.instrumental,
+                    "platform": plat,
+                    "album_id": params.album_id,
+                    "track_stem": params.track_stem,
                 },
             )
             self._worker_thread = threading.Thread(
@@ -718,8 +900,29 @@ class GenerationManager:
             self.outputs_dir.mkdir(parents=True, exist_ok=True)
             result.save_artifacts(destination)
 
+            plat = (params.platform_tag or PLATFORM_TAG).strip().lower()
+            rendered_seconds = round(len(result.audio) / float(result.sample_rate or 48000), 2)
+            album_export = {"album_id": None, "track_stem": None, "album_track_id": None}
+            if params.album_id:
+                try:
+                    album_export = _export_song_to_album(
+                        flac_path=destination / "audio.flac",
+                        score_path=destination / "score.abc",
+                        params=params,
+                        platform_tag=plat,
+                        effective_precision=effective_precision,
+                        audio_seconds=rendered_seconds,
+                        albums_dir=ALBUMS_DIR,
+                    )
+                except Exception:
+                    album_export = {"album_id": None, "track_stem": None, "album_track_id": None}
+
             studio_meta = {
                 "title": params.title.strip() or "Untitled Track",
+                "platform": plat,
+                "album_id": album_export.get("album_id"),
+                "track_stem": album_export.get("track_stem"),
+                "album_track_id": album_export.get("album_track_id"),
                 "instrumental": bool(params.instrumental),
                 "precision": effective_precision,
                 "ode_steps": int(params.ode_steps),
@@ -741,7 +944,15 @@ class GenerationManager:
                 self._state.song = song_entry
                 snap = self._state.to_dict()
             self._emit("job", snap)
-            self._emit("songs_updated", {"song_id": song_id})
+            self._emit(
+                "songs_updated",
+                {
+                    "song_id": song_id,
+                    "platform": plat,
+                    "album_id": album_export.get("album_id"),
+                    "album_track_id": album_export.get("album_track_id"),
+                },
+            )
 
         except InterruptedError:
             if destination.exists():

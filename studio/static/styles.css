@@ -1086,6 +1086,53 @@ input[type="range"] {
   color: #fde68a;
 }
 
+.badge-draft {
+  background: rgba(56, 189, 248, 0.13);
+  border-color: rgba(56, 189, 248, 0.34);
+  color: #bae6fd;
+}
+
+.album-tab-draft {
+  border-style: dashed;
+}
+
+.song-card.draft-card {
+  border-style: dashed;
+  border-color: rgba(56, 189, 248, 0.22);
+}
+
+.song-card.draft-card:hover {
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.play-circle.draft-circle {
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  color: #7dd3fc;
+  font-size: 15px;
+}
+
+.play-circle.draft-circle:hover {
+  background: rgba(56, 189, 248, 0.26);
+  color: #e0f2fe;
+}
+
+.btn-load-draft {
+  padding: 6px 10px;
+  font-size: 11.5px;
+  border-color: rgba(56, 189, 248, 0.32);
+  color: #bae6fd;
+}
+
+.btn-load-draft:hover {
+  border-color: rgba(56, 189, 248, 0.6);
+  background: rgba(56, 189, 248, 0.14);
+}
+
+#modalConcept {
+  white-space: pre-line;
+}
+
 .song-actions {
   display: flex;
   align-items: center;
@@ -1551,4 +1598,225 @@ input[type="range"] {
 .chord-name {
   font-weight: 700;
   color: #fbbf24;
+}
+
+/* Cross-Platform (_mac / _win) Output & Version Switcher Controls */
+.target-output-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 13px;
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border);
+}
+
+.target-output-card code {
+  font-family: var(--font-mono);
+  color: #fde68a;
+  font-size: 11px;
+}
+
+.output-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.output-preview-text {
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.badge-platform {
+  background: rgba(16, 185, 129, 0.15);
+  border-color: rgba(16, 185, 129, 0.38);
+  color: #a7f3d0;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.badge-platform.plat-mac {
+  background: rgba(168, 85, 247, 0.16);
+  border-color: rgba(168, 85, 247, 0.4);
+  color: #e9d5ff;
+}
+
+.badge-platform.plat-win {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.4);
+  color: #bae6fd;
+}
+
+.version-segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  gap: 2px;
+}
+
+.ver-seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s;
+}
+
+.ver-seg-btn:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.ver-seg-btn.active {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fde68a;
+  box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.42);
+}
+
+.version-switch-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.ver-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: #d6dce8;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+
+.ver-pill:hover:not(:disabled) {
+  border-color: rgba(245, 158, 11, 0.55);
+  color: #fff;
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.ver-pill.ver-mac.active {
+  background: rgba(168, 85, 247, 0.2);
+  border-color: rgba(168, 85, 247, 0.55);
+  color: #f3e8ff;
+}
+
+.ver-pill.ver-win.active {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #e0f2fe;
+}
+
+.ver-pill.ver-default.active {
+  background: rgba(245, 158, 11, 0.2);
+  border-color: rgba(245, 158, 11, 0.55);
+  color: #fde68a;
+}
+
+.ver-pill.playing {
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.55), 0 0 10px rgba(245, 158, 11, 0.22);
+}
+
+.ver-pill.ver-missing {
+  border-style: dashed;
+  border-color: rgba(255, 255, 255, 0.12);
+  background: transparent;
+  color: var(--text-muted);
+  opacity: 0.68;
+}
+
+.ver-pill.ver-generate {
+  border-style: dashed;
+  border-color: rgba(245, 158, 11, 0.36);
+  color: #fde68a;
+  opacity: 0.92;
+}
+
+.ver-pill.ver-generate:hover {
+  opacity: 1;
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.ver-pill:disabled {
+  cursor: default;
+}
+
+.ver-pill.ver-counterpart-active {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.24), rgba(251, 113, 133, 0.22));
+  border-color: rgba(245, 158, 11, 0.65);
+  color: #fef3c7;
+  font-weight: 700;
+  box-shadow: 0 2px 12px rgba(245, 158, 11, 0.2);
+}
+
+.ver-pill.ver-counterpart-active:hover:not(:disabled) {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.36), rgba(251, 113, 133, 0.32));
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+
+.ver-pill.ver-counterpart-disabled {
+  border-style: dashed;
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.02);
+  color: var(--text-muted);
+  opacity: 0.58;
+  cursor: not-allowed;
+}
+
+.modal-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.btn-counterpart {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(245, 158, 11, 0.6);
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.22), rgba(251, 113, 133, 0.2));
+  color: #fde68a;
+  font-weight: 700;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.btn-counterpart:hover:not(:disabled) {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.34), rgba(251, 113, 133, 0.3));
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+
+.btn-counterpart:disabled {
+  border-style: dashed;
+  border-color: var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-muted);
+  opacity: 0.55;
+  cursor: not-allowed;
+  transform: none;
 }

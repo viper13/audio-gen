@@ -56,6 +56,27 @@ def detect_backend() -> str:
 
 BACKEND = detect_backend()
 
+
+def detect_platform_tag() -> str:
+    """Return short platform suffix ('mac' on macOS/MLX, 'win' on Windows, 'linux' on Linux)."""
+    override = os.environ.get("STUDIO_PLATFORM_TAG", "").strip().lower()
+    if override in {"mac", "win", "linux"}:
+        return override
+    sys_name = platform.system()
+    if sys_name == "Darwin" or BACKEND == "mlx":
+        return "mac"
+    if sys_name == "Windows":
+        return "win"
+    return "linux"
+
+
+PLATFORM_TAG = detect_platform_tag()
+PLATFORM_LABELS: dict[str, str] = {
+    "mac": "Mac",
+    "win": "Win",
+    "linux": "Linux",
+}
+
 # Hugging Face repositories
 HF_PRECONVERTED_REPO = "vanch007/mlx-Yue2-3B"
 HF_TORCH_MODEL_REPO = "m-a-p/YuE2-3B"
@@ -195,6 +216,8 @@ def get_system_status() -> dict:
 
     return {
         "platform": platform.platform(),
+        "platform_tag": PLATFORM_TAG,
+        "platform_label": PLATFORM_LABELS.get(PLATFORM_TAG, PLATFORM_TAG.title()),
         "backend": BACKEND,
         "memory": memory_payload,
         "runtime": runtime_info,

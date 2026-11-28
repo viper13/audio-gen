@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>YuE2 MLX Studio — Local AI Song Creation &amp; Music Analysis</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261127c" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261128c" />
 </head>
 <body>
   <div class="app-shell">
@@ -79,6 +79,26 @@
               <span class="toggle-switch"></span>
               <span>Instrumental</span>
             </label>
+          </div>
+
+          <!-- Album Target & Mac/Win Output Suffix -->
+          <div class="target-output-card">
+            <div class="settings-grid target-grid">
+              <div class="field">
+                <label class="field-label" for="targetAlbumSelect">Save Album Copy (with <code>_mac</code> / <code>_win</code>)</label>
+                <select id="targetAlbumSelect">
+                  <option value="">Outputs folder only (.flac)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label class="field-label" for="targetStemInput">Track File Stem (base name)</label>
+                <input id="targetStemInput" type="text" placeholder="Auto from title (e.g. 01_water_and_fire)" maxlength="80" />
+              </div>
+            </div>
+            <div class="output-preview-row">
+              <span id="platformSuffixBadge" class="badge badge-platform mono">_win</span>
+              <span id="outputSuffixPreview" class="mono muted output-preview-text">outputs/*-win-*.flac</span>
+            </div>
           </div>
 
           <!-- Genre / Style Prompt -->
@@ -270,6 +290,11 @@
               <p class="muted">Grouped by album · newest on top · click an album to collapse/expand</p>
             </div>
             <div class="library-toolbar">
+              <div id="platformPrefGroup" class="version-segmented" role="group" aria-label="Preferred playback version">
+                <button type="button" class="ver-seg-btn active" data-plat="auto" title="Prefer current OS version or newest">Auto</button>
+                <button type="button" class="ver-seg-btn" data-plat="mac" title="Prefer macOS (MLX) version when available">🍎 Mac</button>
+                <button type="button" class="ver-seg-btn" data-plat="win" title="Prefer Windows (CUDA) version when available">🪟 Win</button>
+              </div>
               <input id="searchLibrary" class="search-input" type="search" placeholder="Filter albums or tracks..." />
               <button id="toggleAllAlbumsBtn" class="btn-secondary btn-compact" type="button" title="Collapse or expand all albums">Collapse All</button>
               <button id="refreshAlbumsBtn" class="btn-icon" type="button" title="Refresh albums">↻</button>
@@ -494,6 +519,7 @@
       </div>
 
       <div class="player-controls">
+        <div id="playerVersionSwitch" class="version-segmented hidden" role="group" aria-label="Switch Mac or Win audio version"></div>
         <button id="playerAutoNextBtn" class="btn-pill active" type="button" title="Auto-play next track when current track ends">Auto-Next</button>
         <button id="playerLoopBtn" class="btn-icon" type="button" title="Loop current track">↻</button>
         <input id="playerVolume" class="volume-slider" type="range" min="0" max="1" step="0.02" value="0.9" aria-label="Volume" />
@@ -514,6 +540,10 @@
         <button id="modalCloseBtn" class="btn-icon" type="button" aria-label="Close">✕</button>
       </div>
       <div class="modal-body">
+        <div class="modal-section hidden" id="modalVersionSection">
+          <div class="field-label">Available Platform Versions (Click to Listen / Inspect)</div>
+          <div id="modalVersionBar" class="version-switch-row"></div>
+        </div>
         <div class="modal-section hidden" id="modalConceptSection">
           <div class="field-label">Concept</div>
           <p id="modalConcept" class="modal-text"></p>
@@ -540,7 +570,10 @@
       </div>
       <div class="modal-footer">
         <button id="modalRemixBtn" class="btn-secondary" type="button">Load into Studio</button>
-        <a id="modalDownloadLink" class="btn-primary btn-compact" href="#" download>Download Audio</a>
+        <div class="modal-footer-right">
+          <button id="modalCounterpartBtn" class="btn-counterpart hidden" type="button">⚡ Generate Counterpart</button>
+          <a id="modalDownloadLink" class="btn-primary btn-compact" href="#" download>Download Audio</a>
+        </div>
       </div>
     </div>
   </div>
@@ -548,6 +581,6 @@
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/app.js?v=20261127c"></script>
+  <script src="/static/app.js?v=20261128c"></script>
 </body>
 </html>

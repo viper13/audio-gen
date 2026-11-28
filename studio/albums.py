@@ -1,13 +1,14 @@
-"""Album & track discovery, prompt metadata parser, and audio duration cache for YuE2 Studio."""
+"""Album & track discovery, Mac/Win version pairing, prompt metadata parser, and audio duration cache."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 import mimetypes
 from pathlib import Path
 import re
 from typing import Any
 
-from .config import ALBUMS_DIR
+from .config import ALBUMS_DIR, PLATFORM_TAG
 
 AUDIO_MIME_TYPES: dict[str, str] = {
     ".mp3": "audio/mpeg",
@@ -27,8 +28,31 @@ VARIANT_LABELS: dict[str, str] = {
     "remix": "Remix",
 }
 
+VERSION_LABELS: dict[str, str] = {
+    "mac": "Mac",
+    "win": "Win",
+    "linux": "Linux",
+    "default": "Original",
+}
+
+_PLATFORM_STEM_RE = re.compile(r"^(.+?)[_-](mac|macos|mlx|win|windows|cuda|linux)$", re.IGNORECASE)
+
 # Cache (path_str) -> (mtime_ns, size_bytes, duration_sec, sample_rate)
 _AUDIO_INFO_CACHE: dict[str, tuple[int, int, float, int]] = {}
+
+
+def _split_platform_suffix(stem: str) -> tuple[str, str | None]:
+    """Split trailing platform suffix (e.g. '01_song_mac' -> ('01_song', 'mac'))."""
+    m = _PLATFORM_STEM_RE.match(stem)
+    if not m:
+        return stem, None
+    base_stem = m.group(1).strip("_- ") or stem
+    raw_plat = m.group(2).lower()
+    if raw_plat in {"mac", "macos", "mlx"}:
+        return base_stem, "mac"
+    if raw_plat in {"win", "windows", "cuda"}:
+        return base_stem, "win"
+    return base_stem, "linux"
 
 
 def _probe_audio(path: Path) -> tuple[float, int]:
@@ -83,6 +107,10 @@ def _parse_readme(readme_path: Path) -> dict[str, str]:
     m_concept = re.search(r"\*\*Album Concept:\*\*\s*(.+)", text)
     if m_concept:
         out["concept"] = m_concept.group(1).strip()
+
+    m_lang = re.search(r"\*\*Languages:\*\*\s*(.+)", text)
+    if m_lang:
+        out["languages"] = m_lang.group(1).strip()
     return out
 
 
@@ -146,6 +174,15 @@ def _parse_track_txt(txt_path: Path) -> dict[str, Any]:
 
     style = sections.get("STYLE PROMPT", "").strip()
     concept = sections.get("CONCEPT", "").strip()
+    wordplay = (
+        sections.get("SCIENCE & WORDPLAY", "").strip()
+        or sections.get("KEY PHRASES", "").strip()
+        or sections.get("KEY UKRAINIAN / SURZHYK PHRASES", "").strip()
+    )
+    structure = (
+        sections.get("STRUCTURE", "").strip()
+        or sections.get("STRUCTURE & ARRANGEMENT FLOW", "").strip()
+    )
 
     bpm = meta_kv.get("tempo (bpm)") or meta_kv.get("tempo") or ""
     key = meta_kv.get("key") or ""
@@ -154,6 +191,7 @@ def _parse_track_txt(txt_path: Path) -> dict[str, Any]:
     genre = meta_kv.get("genre / style") or meta_kv.get("genre") or ""
     mood = meta_kv.get("mood / vibe") or meta_kv.get("mood") or ""
     vocals = meta_kv.get("vocals") or meta_kv.get("language") or ""
+    language = meta_kv.get("language") or ""
 
     inst_setting = settings_kv.get("instrumental", "").lower()
     if inst_setting.startswith(("yes", "on", "true")):
@@ -162,6 +200,14 @@ def _parse_track_txt(txt_path: Path) -> dict[str, Any]:
         instrumental = False
     else:
         instrumental = "no vocals" in vocals.lower() or style.lower().startswith("instrumental")
+
+    score_mode_raw = settings_kv.get("score mode", "").lower()
+    if "full" in score_mode_raw:
+        cot = "full"
+    elif "direct" in score_mode_raw or "off" in score_mode_raw:
+        cot = "off"
+    else:
+        cot = "melody"
 
     ode_steps = 16
     m_steps = re.search(r"(\d+)", settings_kv.get("ode steps", ""))
@@ -173,6 +219,11 @@ def _parse_track_txt(txt_path: Path) -> dict[str, Any]:
     if m_tok:
         max_tokens = int(m_tok.group(1))
 
+    seed: int | None = None
+    m_seed = re.search(r"(\d+)", settings_kv.get("seed", ""))
+    if m_seed:
+        seed = int(m_seed.group(1))
+
     return {
         "album": album_name,
         "artist": artist_name,
@@ -180,20 +231,25 @@ def _parse_track_txt(txt_path: Path) -> dict[str, Any]:
         "title": track_title,
         "style": style,
         "concept": concept,
+        "wordplay": wordplay,
+        "structure": structure,
         "lyrics": lyrics,
         "genre": genre,
         "bpm": bpm,
         "key": key,
         "mood": mood,
         "vocals": vocals,
+        "language": language,
         "instrumental": instrumental,
+        "cot": cot,
         "ode_steps": ode_steps,
         "max_tokens": max_tokens,
+        "seed": seed,
     }
 
 
 def _match_txt_for_audio(audio_stem: str, parsed_txts: dict[str, dict[str, Any]]) -> tuple[str | None, dict[str, Any], str]:
-    """Match an audio stem (e.g. '01_aden_violin_sub_vocal') to its prompt .txt stem and variant suffix."""
+    """Match a platform-stripped audio stem (e.g. '01_aden_violin_sub_vocal') to its prompt .txt stem and variant suffix."""
     if audio_stem in parsed_txts:
         return audio_stem, parsed_txts[audio_stem], ""
 
@@ -240,39 +296,111 @@ def _is_safe_segment(segment: str) -> bool:
     )
 
 
+def _resolve_abc_for_audio(
+    album_dir: Path,
+    audio_stem: str,
+    stem_no_plat: str,
+    txt_stem: str | None,
+    shared_abc_path: Path | None,
+) -> Path | None:
+    for candidate_stem in (audio_stem, stem_no_plat, txt_stem):
+        if candidate_stem:
+            cand = album_dir / f"{candidate_stem}.abc"
+            if cand.is_file():
+                return cand
+    return shared_abc_path if (shared_abc_path is not None and shared_abc_path.is_file()) else None
+
+
+def _read_version_sidecar(album_dir: Path, audio_stem: str) -> dict[str, Any]:
+    sidecar_path = album_dir / f"{audio_stem}.json"
+    if not sidecar_path.is_file():
+        return {}
+    try:
+        data = json.loads(sidecar_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _infer_cot_for_abc(abc_text: str | None, preferred_cot: str = "melody") -> str:
+    if not abc_text or not abc_text.strip():
+        return preferred_cot if preferred_cot in {"full", "melody", "off"} else "melody"
+    for raw_line in abc_text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("%") or re.match(r"^[A-Za-z]:", line):
+            continue
+        if '"' in line:
+            return "full"
+    return "full" if preferred_cot == "full" else "melody"
+
+
 def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[str, Any] | None:
     audio_files = [
         p for p in album_dir.iterdir()
         if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in AUDIO_MIME_TYPES
     ]
-    if not audio_files:
+    txt_paths = [
+        p for p in album_dir.iterdir()
+        if p.is_file() and p.suffix.lower() == ".txt" and not p.name.startswith(".")
+    ]
+    if not audio_files and not txt_paths:
         return None
 
     readme_info = _parse_readme(album_dir / "README.md")
-    txt_files = {
-        p.stem: _parse_track_txt(p)
-        for p in album_dir.iterdir()
-        if p.is_file() and p.suffix.lower() == ".txt" and not p.name.startswith(".")
-    }
+    txt_files: dict[str, dict[str, Any]] = {}
+    txt_path_by_stem: dict[str, Path] = {}
+    for p in txt_paths:
+        parsed_txt = _parse_track_txt(p)
+        if parsed_txt.get("style") or parsed_txt.get("lyrics") or parsed_txt.get("title"):
+            txt_files[p.stem] = parsed_txt
+            txt_path_by_stem[p.stem] = p
+
+    if not audio_files and not txt_files:
+        return None
 
     abc_files = sorted(
         p for p in album_dir.iterdir()
         if p.is_file() and p.suffix.lower() == ".abc" and not p.name.startswith(".")
     )
-    shared_abc_path = abc_files[0] if abc_files else None
+    shared_abc_path = abc_files[0] if len(abc_files) == 1 and len(audio_files) <= 1 and len(txt_files) <= 1 else None
 
-    # Count how many audio files map to each .txt stem so single-file v2 stems stay clean
-    matched_info: list[tuple[Path, str | None, dict[str, Any], str]] = []
-    txt_usage_counts: dict[str, int] = {}
+    # Group audio files by (song base stem, non-platform variant) so _mac and _win pair into one track entry
+    grouped_audio: dict[tuple[str, str], dict[str, Any]] = {}
+    txt_variant_sets: dict[str, set[str]] = {}
+
     for audio_path in audio_files:
-        txt_stem, meta, variant_raw = _match_txt_for_audio(audio_path.stem, txt_files)
-        matched_info.append((audio_path, txt_stem, meta, variant_raw))
+        stem_no_plat, plat = _split_platform_suffix(audio_path.stem)
+        txt_stem, meta, variant_raw = _match_txt_for_audio(stem_no_plat, txt_files)
+        group_stem = txt_stem or stem_no_plat
+        variant_key = variant_raw.lower()
+        gkey = (group_stem.lower(), variant_key)
+
         if txt_stem:
-            txt_usage_counts[txt_stem] = txt_usage_counts.get(txt_stem, 0) + 1
+            txt_variant_sets.setdefault(txt_stem, set()).add(variant_key)
+
+        group = grouped_audio.get(gkey)
+        if group is None:
+            group = {
+                "group_stem": group_stem,
+                "stem_no_plat": stem_no_plat,
+                "txt_stem": txt_stem,
+                "meta": meta,
+                "variant_raw": variant_raw,
+                "files_by_ver": {},  # vkey -> Path
+            }
+            grouped_audio[gkey] = group
+
+        vkey = plat or "default"
+        prev = group["files_by_ver"].get(vkey)
+        if prev is None or audio_path.stat().st_mtime >= prev.stat().st_mtime:
+            group["files_by_ver"][vkey] = audio_path
+
+    unmatched_txt_stems = sorted(s for s in txt_files if s not in txt_variant_sets)
 
     album_title = readme_info.get("title") or ""
     album_artist = readme_info.get("artist") or ""
     album_concept = readme_info.get("concept") or ""
+    album_languages = readme_info.get("languages") or ""
 
     sibling_slugs = {
         p.name.lower()
@@ -280,7 +408,8 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
         if p.is_dir() and p != album_dir and not p.name.startswith(".")
     }
 
-    for _, _, meta, _ in matched_info:
+    all_metas = [g["meta"] for g in grouped_audio.values()] + [txt_files[s] for s in unmatched_txt_stems]
+    for meta in all_metas:
         cand_album = (meta.get("album") or "").strip()
         if not album_title and cand_album:
             cand_slug = re.sub(r"[^a-z0-9]+", "-", cand_album.lower()).strip("-")
@@ -299,22 +428,83 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
     earliest_mtime: float | None = None
     total_seconds = 0.0
     album_id = album_dir.name
+    mac_track_count = 0
+    win_track_count = 0
 
-    for audio_path, txt_stem, meta, variant_raw in matched_info:
-        st = audio_path.stat()
-        mtime = float(st.st_mtime)
-        latest_mtime = max(latest_mtime, mtime)
-        earliest_mtime = mtime if earliest_mtime is None else min(earliest_mtime, mtime)
-        duration, sample_rate = _probe_audio(audio_path)
-        total_seconds += duration
+    version_order = ("mac", "win", "linux", "default")
 
-        m_num = re.match(r"^(\d+)[_-]", audio_path.stem)
+    for group in grouped_audio.values():
+        txt_stem = group["txt_stem"]
+        stem_no_plat = group["stem_no_plat"]
+        meta = group["meta"]
+        variant_raw = group["variant_raw"]
+        files_by_ver: dict[str, Path] = group["files_by_ver"]
+
+        versions: dict[str, dict[str, Any]] = {}
+        group_latest_mtime = 0.0
+
+        for vkey in version_order:
+            audio_path = files_by_ver.get(vkey)
+            if audio_path is None:
+                continue
+            st = audio_path.stat()
+            mtime = float(st.st_mtime)
+            group_latest_mtime = max(group_latest_mtime, mtime)
+            latest_mtime = max(latest_mtime, mtime)
+            earliest_mtime = mtime if earliest_mtime is None else min(earliest_mtime, mtime)
+
+            duration, sample_rate = _probe_audio(audio_path)
+            abc_path = _resolve_abc_for_audio(album_dir, audio_path.stem, stem_no_plat, txt_stem, shared_abc_path)
+            sidecar = _read_version_sidecar(album_dir, audio_path.stem)
+            ext = audio_path.suffix.lower()
+            ver_track_id = audio_path.name
+            gen_iso = datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
+            plat_val = vkey if vkey in {"mac", "win", "linux"} else None
+
+            ver_obj: dict[str, Any] = {
+                "key": vkey,
+                "platform": plat_val,
+                "label": VERSION_LABELS.get(vkey, vkey.title()),
+                "track_id": ver_track_id,
+                "audio_url": f"/api/albums/{album_id}/tracks/{ver_track_id}/audio",
+                "detail_url": f"/api/albums/{album_id}/tracks/{ver_track_id}",
+                "format": ext.lstrip(".").upper(),
+                "sample_rate": sample_rate,
+                "audio_seconds": duration,
+                "file_size_mb": round(st.st_size / (1024 * 1024), 2),
+                "has_abc": abc_path is not None,
+                "has_sidecar": bool(sidecar),
+                "seed": sidecar.get("seed") if sidecar.get("seed") is not None else meta.get("seed"),
+                "cot": sidecar.get("cot") or meta.get("cot", "melody"),
+                "ode_steps": int(sidecar.get("ode_steps") or meta.get("ode_steps", 16)),
+                "max_tokens": int(sidecar.get("max_tokens") or meta.get("max_tokens", 2500)),
+                "generated_at": gen_iso,
+                "generated_ts": round(mtime, 3),
+            }
+            if include_full_detail:
+                ver_obj["abc"] = abc_path.read_text(encoding="utf-8") if abc_path is not None else None
+            versions[vkey] = ver_obj
+
+        if "mac" in versions:
+            mac_track_count += 1
+        if "win" in versions:
+            win_track_count += 1
+
+        # Prefer current host platform version when available, otherwise newest generated version
+        if PLATFORM_TAG in versions:
+            primary_ver = versions[PLATFORM_TAG]
+        else:
+            primary_ver = max(versions.values(), key=lambda v: v["generated_ts"])
+
+        total_seconds += float(primary_ver["audio_seconds"] or 0.0)
+
+        m_num = re.match(r"^(\d+)[_-]", stem_no_plat)
         track_num = meta.get("track_num") or (int(m_num.group(1)) if m_num else None)
 
-        base_title = meta.get("title") or _humanize_slug(audio_path.stem)
+        base_title = meta.get("title") or _humanize_slug(stem_no_plat)
         show_variant = bool(variant_raw) and (
             variant_raw.lower() in VARIANT_LABELS
-            or (txt_stem is not None and txt_usage_counts.get(txt_stem, 0) > 1)
+            or (txt_stem is not None and len(txt_variant_sets.get(txt_stem, set())) > 1)
         )
         variant_label = _format_variant(variant_raw) if show_variant else ""
         display_title = f"{base_title} ({variant_label})" if variant_label else base_title
@@ -325,19 +515,13 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
         elif variant_raw.lower() in {"instrumental", "inst"}:
             instrumental = True
 
-        track_abc_path = album_dir / f"{audio_path.stem}.abc"
-        if not track_abc_path.is_file() and txt_stem:
-            alt_abc = album_dir / f"{txt_stem}.abc"
-            if alt_abc.is_file():
-                track_abc_path = alt_abc
-        effective_abc_path = track_abc_path if track_abc_path.is_file() else shared_abc_path
+        track_id = primary_ver["track_id"]
+        available_platforms = [k for k in ("mac", "win", "linux") if k in versions]
 
-        ext = audio_path.suffix.lower()
-        track_id = audio_path.name
-        generated_iso = datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
         entry: dict[str, Any] = {
             "id": f"{album_id}/{track_id}",
             "track_id": track_id,
+            "txt_stem": txt_stem or stem_no_plat,
             "album_id": album_id,
             "album_title": album_title,
             "artist": meta.get("artist") or album_artist or "YuE2 Studio",
@@ -345,43 +529,130 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
             "title": display_title,
             "base_title": base_title,
             "variant": variant_label,
+            "active_version": primary_ver["key"],
+            "available_platforms": available_platforms,
+            "versions": versions,
+            "has_mac": "mac" in versions,
+            "has_win": "win" in versions,
+            "has_audio": True,
+            "is_draft": False,
             "style": meta.get("style") or meta.get("genre") or "",
             "genre": meta.get("genre") or "",
             "bpm": meta.get("bpm") or "",
             "key": meta.get("key") or "",
             "mood": meta.get("mood") or "",
+            "language": meta.get("language") or album_languages,
             "instrumental": instrumental,
+            "cot": meta.get("cot", "melody"),
             "ode_steps": meta.get("ode_steps", 16),
             "max_tokens": meta.get("max_tokens", 2500),
-            "format": ext.lstrip(".").upper(),
-            "sample_rate": sample_rate,
-            "audio_seconds": duration,
-            "file_size_mb": round(st.st_size / (1024 * 1024), 2),
-            "has_abc": effective_abc_path is not None,
+            "seed": meta.get("seed"),
+            "format": primary_ver["format"],
+            "sample_rate": primary_ver["sample_rate"],
+            "audio_seconds": primary_ver["audio_seconds"],
+            "file_size_mb": primary_ver["file_size_mb"],
+            "has_abc": any(v["has_abc"] for v in versions.values()),
             "has_lyrics": bool(meta.get("lyrics")),
-            "generated_at": generated_iso,
-            "generated_ts": round(mtime, 3),
-            "created_at": generated_iso,
-            "audio_url": f"/api/albums/{album_id}/tracks/{track_id}/audio",
-            "detail_url": f"/api/albums/{album_id}/tracks/{track_id}",
+            "generated_at": datetime.fromtimestamp(group_latest_mtime, tz=timezone.utc).isoformat(),
+            "generated_ts": round(group_latest_mtime, 3),
+            "created_at": primary_ver["generated_at"],
+            "audio_url": primary_ver["audio_url"],
+            "detail_url": primary_ver["detail_url"],
             "_sort_key": (
-                -mtime,
+                0,
+                -group_latest_mtime,
                 -(track_num if track_num is not None else 0),
-                audio_path.name.lower(),
+                stem_no_plat.lower(),
             ),
         }
         if include_full_detail:
             entry["lyrics"] = meta.get("lyrics") or ""
             entry["concept"] = meta.get("concept") or ""
+            entry["wordplay"] = meta.get("wordplay") or ""
+            entry["structure"] = meta.get("structure") or ""
             entry["vocals"] = meta.get("vocals") or ""
-            entry["abc"] = (
+            entry["abc"] = primary_ver.get("abc")
+        tracks.append(entry)
+
+    # Include ungenerated .txt song prompts so draft albums can be browsed & loaded in Studio UI
+    for txt_stem in unmatched_txt_stems:
+        txt_path = txt_path_by_stem[txt_stem]
+        meta = txt_files[txt_stem]
+        st = txt_path.stat()
+        mtime = float(st.st_mtime)
+        latest_mtime = max(latest_mtime, mtime)
+        earliest_mtime = mtime if earliest_mtime is None else min(earliest_mtime, mtime)
+
+        m_num = re.match(r"^(\d+)[_-]", txt_stem)
+        track_num = meta.get("track_num") or (int(m_num.group(1)) if m_num else None)
+        base_title = meta.get("title") or _humanize_slug(txt_stem)
+
+        track_abc_path = album_dir / f"{txt_stem}.abc"
+        effective_abc_path = track_abc_path if track_abc_path.is_file() else shared_abc_path
+
+        track_id = txt_path.name
+        created_iso = datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
+        draft_entry: dict[str, Any] = {
+            "id": f"{album_id}/{track_id}",
+            "track_id": track_id,
+            "txt_stem": txt_stem,
+            "album_id": album_id,
+            "album_title": album_title,
+            "artist": meta.get("artist") or album_artist or "YuE2 Studio",
+            "track_num": track_num,
+            "title": base_title,
+            "base_title": base_title,
+            "variant": "Prompt Draft",
+            "active_version": None,
+            "available_platforms": [],
+            "versions": {},
+            "has_mac": False,
+            "has_win": False,
+            "has_audio": False,
+            "is_draft": True,
+            "style": meta.get("style") or meta.get("genre") or "",
+            "bpm": meta.get("bpm") or "",
+            "genre": meta.get("genre") or "",
+            "key": meta.get("key") or "",
+            "mood": meta.get("mood") or "",
+            "language": meta.get("language") or album_languages,
+            "instrumental": bool(meta.get("instrumental", False)),
+            "cot": meta.get("cot", "melody"),
+            "ode_steps": meta.get("ode_steps", 32),
+            "max_tokens": meta.get("max_tokens", 5000),
+            "seed": meta.get("seed"),
+            "format": "TXT",
+            "sample_rate": 0,
+            "audio_seconds": 0.0,
+            "file_size_mb": round(st.st_size / (1024 * 1024), 3),
+            "has_abc": effective_abc_path is not None,
+            "has_lyrics": bool(meta.get("lyrics")),
+            "generated_at": created_iso,
+            "generated_ts": round(mtime, 3),
+            "created_at": created_iso,
+            "audio_url": None,
+            "detail_url": f"/api/albums/{album_id}/tracks/{track_id}",
+            "_sort_key": (
+                1,
+                track_num if track_num is not None else 9999,
+                0,
+                txt_path.name.lower(),
+            ),
+        }
+        if include_full_detail:
+            draft_entry["lyrics"] = meta.get("lyrics") or ""
+            draft_entry["concept"] = meta.get("concept") or ""
+            draft_entry["wordplay"] = meta.get("wordplay") or ""
+            draft_entry["structure"] = meta.get("structure") or ""
+            draft_entry["vocals"] = meta.get("vocals") or ""
+            draft_entry["abc"] = (
                 effective_abc_path.read_text(encoding="utf-8")
                 if effective_abc_path is not None and effective_abc_path.is_file()
                 else None
             )
-        tracks.append(entry)
+        tracks.append(draft_entry)
 
-    # Order tracks newest-first by generation timestamp
+    # Order audio tracks newest-first, followed by draft tracks in tracklist order (#01..#NN)
     tracks.sort(key=lambda t: t["_sort_key"])
     for t in tracks:
         t.pop("_sort_key", None)
@@ -394,7 +665,12 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
         "title": album_title,
         "artist": album_artist or "YuE2 Studio",
         "concept": album_concept,
+        "languages": album_languages,
         "track_count": len(tracks),
+        "audio_track_count": len(grouped_audio),
+        "draft_track_count": len(unmatched_txt_stems),
+        "mac_track_count": mac_track_count,
+        "win_track_count": win_track_count,
         "total_seconds": round(total_seconds, 2),
         "generated_at": latest_iso,
         "first_generated_at": earliest_iso,
@@ -428,21 +704,147 @@ def resolve_album_track_path(album_id: str, track_id: str, albums_dir: Path = AL
     if audio_path.parent != album_dir or not audio_path.is_file():
         return None
     ext = audio_path.suffix.lower()
-    mime = AUDIO_MIME_TYPES.get(ext)
-    if not mime:
-        mime = mimetypes.guess_type(audio_path.name)[0] or "application/octet-stream"
+    if ext not in AUDIO_MIME_TYPES:
+        return None
+    mime = AUDIO_MIME_TYPES.get(ext) or mimetypes.guess_type(audio_path.name)[0] or "application/octet-stream"
     return audio_path, mime
 
 
 def get_album_track_detail(album_id: str, track_id: str, albums_dir: Path = ALBUMS_DIR) -> dict[str, Any] | None:
-    resolved = resolve_album_track_path(album_id, track_id, albums_dir=albums_dir)
-    if resolved is None:
+    if not _is_safe_segment(album_id) or not _is_safe_segment(track_id):
         return None
-    audio_path, _ = resolved
-    album_data = _scan_album_dir(audio_path.parent, include_full_detail=True)
+    base = albums_dir.resolve()
+    album_dir = (base / album_id).resolve()
+    if album_dir.parent != base or not album_dir.is_dir():
+        return None
+    target_path = (album_dir / track_id).resolve()
+    if target_path.parent != album_dir or not target_path.is_file():
+        return None
+    ext = target_path.suffix.lower()
+    if ext not in AUDIO_MIME_TYPES and ext != ".txt":
+        return None
+    album_data = _scan_album_dir(album_dir, include_full_detail=True)
     if album_data is None:
         return None
     for track in album_data["tracks"]:
-        if track["track_id"] == track_id:
+        if track["track_id"] == track_id or f"{track.get('txt_stem')}.txt" == track_id:
             return track
+        for vkey, ver in (track.get("versions") or {}).items():
+            if ver.get("track_id") == track_id:
+                selected = dict(track)
+                selected.update(
+                    id=f"{album_id}/{track_id}",
+                    track_id=track_id,
+                    active_version=vkey,
+                    format=ver["format"],
+                    sample_rate=ver["sample_rate"],
+                    audio_seconds=ver["audio_seconds"],
+                    file_size_mb=ver["file_size_mb"],
+                    created_at=ver["generated_at"],
+                    audio_url=ver["audio_url"],
+                    detail_url=ver["detail_url"],
+                    abc=ver.get("abc"),
+                )
+                return selected
     return None
+
+
+def build_counterpart_generation_payload(
+    album_id: str,
+    source_track_id: str,
+    albums_dir: Path = ALBUMS_DIR,
+) -> dict[str, Any] | None:
+    """Extract exact style, lyrics, ABC melody, seed, and sampling settings from another platform's render."""
+    if not _is_safe_segment(album_id) or not _is_safe_segment(source_track_id):
+        return None
+    base = albums_dir.resolve()
+    album_dir = (base / album_id).resolve()
+    if album_dir.parent != base or not album_dir.is_dir():
+        return None
+    source_path = (album_dir / source_track_id).resolve()
+    if source_path.parent != album_dir or not source_path.is_file():
+        return None
+    if source_path.suffix.lower() not in AUDIO_MIME_TYPES:
+        return None
+
+    album_data = _scan_album_dir(album_dir, include_full_detail=True)
+    if album_data is None:
+        return None
+
+    matched_track: dict[str, Any] | None = None
+    matched_ver: dict[str, Any] | None = None
+    for track in album_data["tracks"]:
+        for ver in (track.get("versions") or {}).values():
+            if ver.get("track_id") == source_track_id:
+                matched_track = track
+                matched_ver = ver
+                break
+        if matched_track is not None:
+            break
+
+    if matched_track is None or matched_ver is None:
+        return None
+
+    sidecar = _read_version_sidecar(album_dir, source_path.stem)
+    base_title = matched_track.get("base_title") or matched_track.get("title") or source_path.stem
+    track_num = matched_track.get("track_num")
+    default_title = (
+        f"{track_num:02d} — {base_title}"
+        if track_num is not None and not re.match(r"^\d+\s*[—–\-:]", base_title)
+        else base_title
+    )
+    title = (sidecar.get("title") or default_title).strip()[:120]
+    style = (sidecar.get("style") or matched_track.get("style") or matched_track.get("genre") or "").strip()
+    lyrics = (
+        sidecar.get("lyrics")
+        if sidecar.get("lyrics") is not None
+        else (matched_track.get("lyrics") or "")
+    )
+    instrumental = (
+        bool(sidecar["instrumental"])
+        if "instrumental" in sidecar
+        else bool(matched_track.get("instrumental", False))
+    )
+
+    abc_text = matched_ver.get("abc")
+    raw_cot = str(sidecar.get("cot") or matched_track.get("cot") or "melody").lower()
+    if abc_text and abc_text.strip() and raw_cot != "off":
+        cot = _infer_cot_for_abc(abc_text, raw_cot)
+    else:
+        abc_text = None
+        cot = raw_cot if raw_cot in {"full", "melody", "off"} else "melody"
+
+    seed = sidecar.get("seed") if sidecar.get("seed") is not None else matched_track.get("seed")
+    ode_steps = max(1, min(64, int(sidecar.get("ode_steps") or matched_track.get("ode_steps") or 32)))
+    max_tokens = max(200, min(9000, int(sidecar.get("max_tokens") or matched_track.get("max_tokens") or 5000)))
+    min_tokens = max(0, min(max_tokens, int(sidecar.get("min_tokens") or 200)))
+    temperature = float(sidecar.get("temperature", 1.0))
+    top_p = float(sidecar.get("top_p", 0.95))
+    top_k = int(sidecar.get("top_k", 100))
+    repetition_penalty = float(sidecar.get("repetition_penalty", 1.2))
+    cfg_scale = float(sidecar["cfg_scale"]) if sidecar.get("cfg_scale") is not None else None
+
+    return {
+        "album_id": album_id,
+        "track_stem": matched_track.get("txt_stem") or _split_platform_suffix(source_path.stem)[0],
+        "source_track_id": source_track_id,
+        "source_platform": matched_ver.get("platform") or matched_ver.get("key"),
+        "available_versions": list((matched_track.get("versions") or {}).keys()),
+        "used_sidecar": bool(sidecar),
+        "used_abc": bool(abc_text),
+        "title": title,
+        "style": style,
+        "lyrics": lyrics,
+        "cot": cot,
+        "abc": abc_text,
+        "seed": int(seed) if seed is not None else None,
+        "ode_steps": ode_steps,
+        "max_tokens": max_tokens,
+        "min_tokens": min_tokens,
+        "instrumental": instrumental,
+        "temperature": temperature,
+        "top_p": top_p,
+        "top_k": top_k,
+        "repetition_penalty": repetition_penalty,
+        "cfg_scale": cfg_scale,
+    }

@@ -15,14 +15,233 @@
     job: null,
     analysisJob: null,
     system: null,
-    currentTrack: null, // { id, title, subtitle, audio_url, download_name, album_title, artist }
+    currentTrack: null, // { id, title, subtitle, audio_url, download_name, album_title, artist, versionKey, versions }
     playQueue: [],
     playQueueIndex: -1,
     autoPlayNext: localStorage.getItem("yue2_auto_play_next") !== "0",
+    preferredPlatform: localStorage.getItem("yue2_preferred_platform") || "auto",
+    selectedTrackVersion: {},
     waveformPeaks: null,
     modalSong: null,
     audioCtx: null,
   };
+
+  function getHostPlatformTag() {
+    if (state.system && state.system.platform_tag) return state.system.platform_tag;
+    if (state.system && (state.system.backend === "torch" || (state.system.runtime && state.system.runtime.backend === "torch"))) {
+      return "win";
+    }
+    return "mac";
+  }
+
+  function platformIcon(vkey) {
+    if (vkey === "mac") return "🍎";
+    if (vkey === "win") return "🪟";
+    if (vkey === "linux") return "🐧";
+    return "♫";
+  }
+
+  function platformLabel(vkey) {
+    if (vkey === "mac") return "Mac";
+    if (vkey === "win") return "Win";
+    if (vkey === "linux") return "Linux";
+    return "Orig";
+  }
+
+  function trackGroupKey(track) {
+    return `${track.album_id}::${track.txt_stem || track.track_id}::${track.variant || ""}`;
+  }
+
+  function getCounterpartAction(track) {
+    if (!track || track.has_audio === false) return null;
+    const versions = track.versions || {};
+    const hasMac = Boolean(versions.mac);
+    const hasWin = Boolean(versions.win);
+    if (hasMac === hasWin) return null; // Either both exist or neither exists
+
+    const sourcePlat = hasWin ? "win" : "mac";
+    const missingPlat = hasWin ? "mac" : "win";
+    const sourceVer = versions[sourcePlat];
+    if (!sourceVer || !sourceVer.track_id) return null;
+
+    const hostPlat = getHostPlatformTag();
+    const onTargetHost = hostPlat === missingPlat;
+    const gpuBusy = Boolean(
+      (state.job && state.job.status === "running") ||
+        (state.analysisJob && state.analysisJob.status === "running")
+    );
+    const modelsReady = Boolean(state.models && state.models.ready);
+    const enabled = onTargetHost && !gpuBusy && modelsReady;
+
+    const targetLbl = platformLabel(missingPlat);
+    const sourceLbl = platformLabel(sourcePlat);
+    const targetIcon = platformIcon(missingPlat);
+    const requiredOsName = missingPlat === "mac" ? "macOS (Apple Silicon)" : "Windows (CUDA)";
+
+    let label = `⚡ ${targetIcon} Generate ${targetLbl} (from ${sourceLbl})`;
+    let tooltip = `Generate _${missingPlat} version on ${targetLbl} using the exact ${sourceLbl} melody${sourceVer.has_abc ? " (.abc)" : ""}, seed & parameters`;
+
+    if (!onTargetHost) {
+      label = `${targetIcon} Generate ${targetLbl} (from ${sourceLbl})`;
+      tooltip = `Only active on ${requiredOsName} — current service is running on ${platformLabel(hostPlat)}`;
+    } else if (gpuBusy) {
+      label = `⏳ ${targetIcon} Generate ${targetLbl} (GPU Busy)`;
+      tooltip = "Wait for the current GPU job to finish first";
+    } else if (!modelsReady) {
+      label = `${targetIcon} Generate ${targetLabelName(missingPlat)} (Weights Needed)`;
+      tooltip = "Download YuE2-3B weights first";
+    }
+
+    return {
+      sourcePlat,
+      missingPlat,
+      sourceVer,
+      onTargetHost,
+      enabled,
+      label,
+      tooltip,
+    };
+  }
+
+  function targetLabelName(pkey) {
+    return platformLabel(pkey);
+  }
+
+  async function triggerCounterpartGeneration(albumId, sourceTrackId) {
+    if (!albumId || !sourceTrackId) return;
+    const desiredPrecision = $("precisionSelect") ? $("precisionSelect").value : null;
+    try {
+      const resp = await api(`/api/albums/${encodeURIComponent(albumId)}/generate-counterpart`, {
+        method: "POST",
+        body: JSON.stringify({
+          source_track_id: sourceTrackId,
+          precision: desiredPrecision,
+        }),
+      });
+      if (resp.counterpart) {
+        const cp = resp.counterpart;
+        applyPreset(
+          {
+            name: cp.title,
+            title: cp.title,
+            style: cp.style,
+            lyrics: cp.lyrics,
+            cot: cp.cot,
+            ode_steps: cp.ode_steps,
+            max_tokens: cp.max_tokens,
+            precision: cp.precision,
+            instrumental: cp.instrumental,
+            seed: cp.seed,
+            abc: cp.abc || "",
+            album_id: cp.album_id,
+            track_stem: cp.track_stem,
+          },
+          true
+        );
+      }
+      if (resp.job) {
+        renderJob(resp.job);
+      }
+      $("detailModal").classList.add("hidden");
+      switchTab("create");
+      const jobPanel = $("jobPanel");
+      if (jobPanel) jobPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      const cpInfo = resp.counterpart || {};
+      toast(
+        `Started _${cpInfo.target_platform || getHostPlatformTag()} generation from ${platformLabel(cpInfo.source_platform || "")} melody & settings`,
+        "ok"
+      );
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  function resolveTrackVersion(track, explicitVerKey = null) {
+    const versions = (track && track.versions) || {};
+    if (explicitVerKey && versions[explicitVerKey]) return versions[explicitVerKey];
+    const gkey = trackGroupKey(track);
+    const manual = state.selectedTrackVersion[gkey];
+    if (manual && versions[manual]) return versions[manual];
+    if (state.preferredPlatform !== "auto" && versions[state.preferredPlatform]) {
+      return versions[state.preferredPlatform];
+    }
+    if (track.active_version && versions[track.active_version]) {
+      return versions[track.active_version];
+    }
+    const keys = Object.keys(versions);
+    if (keys.length > 0) return versions[keys[0]];
+    return {
+      key: "default",
+      platform: null,
+      label: "Audio",
+      track_id: track.track_id,
+      audio_url: track.audio_url,
+      detail_url: track.detail_url,
+      format: track.format,
+      sample_rate: track.sample_rate,
+      audio_seconds: track.audio_seconds,
+      file_size_mb: track.file_size_mb,
+      has_abc: track.has_abc,
+      generated_at: track.generated_at || track.created_at,
+      generated_ts: track.generated_ts,
+      abc: track.abc,
+    };
+  }
+
+  function sanitizeStemPreview(raw, fallback = "track") {
+    let s = String(raw || "")
+      .trim()
+      .replace(/\.(txt|mp3|flac|wav|m4a|ogg|opus)$/i, "")
+      .replace(/[^A-Za-z0-9_-]+/g, "_")
+      .replace(/_+/g, "_")
+      .replace(/^[_-]+|[_-]+$/g, "");
+    s = s.replace(/[_-](mac|macos|mlx|win|windows|cuda|linux)$/i, "").replace(/^[_-]+|[_-]+$/g, "");
+    return (s.slice(0, 80) || fallback).replace(/^[_-]+|[_-]+$/g, "") || fallback;
+  }
+
+  function updateOutputPreview() {
+    const badge = $("platformSuffixBadge");
+    const preview = $("outputSuffixPreview");
+    if (!badge || !preview) return;
+    const plat = getHostPlatformTag();
+    const icon = platformIcon(plat);
+    badge.textContent = `${icon} _${plat}`;
+    badge.className = `badge badge-platform mono plat-${plat}`;
+
+    const albumId = $("targetAlbumSelect") ? $("targetAlbumSelect").value : "";
+    const rawStem = ($("targetStemInput") && $("targetStemInput").value.trim()) || ($("songTitle") && $("songTitle").value.trim()) || "track";
+    const cleanStem = sanitizeStemPreview(rawStem, "track");
+    if (albumId) {
+      preview.textContent = `albums/${albumId}/${cleanStem}_${plat}.mp3  (+ outputs/*-${plat}-*.flac)`;
+    } else {
+      const slug = cleanStem.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "track";
+      preview.textContent = `outputs/<timestamp>-${slug}-${plat}-<id>/audio.flac`;
+    }
+  }
+
+  function syncTargetAlbumOptions() {
+    const sel = $("targetAlbumSelect");
+    if (!sel) return;
+    const current = sel.value;
+    sel.innerHTML = `<option value="">Outputs folder only (.flac)</option>`;
+    const hasGenerated = state.albums.some((a) => a.id === "generated");
+    if (!hasGenerated) {
+      const genOpt = document.createElement("option");
+      genOpt.value = "generated";
+      genOpt.textContent = "Generated (albums/generated)";
+      sel.appendChild(genOpt);
+    }
+    state.albums.forEach((a) => {
+      const opt = document.createElement("option");
+      opt.value = a.id;
+      opt.textContent = `${a.title} (albums/${a.id})`;
+      sel.appendChild(opt);
+    });
+    if (current && Array.from(sel.options).some((o) => o.value === current)) {
+      sel.value = current;
+    }
+    updateOutputPreview();
+  }
 
   // --- Helpers ---
   function toast(msg, kind = "info") {
@@ -85,8 +304,8 @@
     const brandTag = $("brandTag");
     if (brandTag) {
       brandTag.textContent = isTorch
-        ? (rt.cuda ? "CUDA · BF16" : "PyTorch · CPU")
-        : "MLX · 8-bit";
+        ? (rt.cuda ? "Win · CUDA · BF16" : "Win · PyTorch · CPU")
+        : "Mac · MLX · 8-bit";
     }
 
     $("deviceLabel").textContent = rt.device_name || (isTorch ? "CUDA GPU" : "Apple Silicon");
@@ -116,6 +335,13 @@
     if (an.reason) {
       warn.innerHTML = `<strong>Unavailable on this backend:</strong> ${an.reason}`;
     }
+    const prevHost = state._lastRenderedHostPlat;
+    const nextHost = getHostPlatformTag();
+    state._lastRenderedHostPlat = nextHost;
+    if (prevHost !== nextHost && state.albums.length > 0) {
+      renderAlbumList();
+    }
+    updateOutputPreview();
     syncAnalyzeButton();
   }
 
@@ -171,6 +397,11 @@
       } else {
         $("downloadErrorText").classList.add("hidden");
       }
+    }
+    const prevReady = state._lastRenderedModelReady;
+    state._lastRenderedModelReady = ready;
+    if (prevReady !== ready && state.albums.length > 0) {
+      renderAlbumList();
     }
     syncGenerateButton();
   }
@@ -232,18 +463,82 @@
     $("styleInput").value = p.style || "";
     $("lyricsInput").value = p.lyrics || "";
     $("cotSelect").value = p.cot || "melody";
-    $("stepsSelect").value = String(p.ode_steps || 8);
-    $("precisionSelect").value = p.precision || "8bit";
+    if (p.ode_steps) {
+      const stepOpts = Array.from($("stepsSelect").options).map((o) => Number(o.value));
+      const nearestStep = stepOpts.reduce((a, b) => (Math.abs(b - p.ode_steps) < Math.abs(a - p.ode_steps) ? b : a));
+      $("stepsSelect").value = String(nearestStep);
+    } else {
+      $("stepsSelect").value = "8";
+    }
+    const precOpts = Array.from($("precisionSelect").options).map((o) => o.value);
+    const desiredPrec = p.precision || "8bit";
+    if (precOpts.includes(desiredPrec)) {
+      $("precisionSelect").value = desiredPrec;
+    } else if (precOpts.length > 0) {
+      $("precisionSelect").value = precOpts[0];
+    }
     if (p.max_tokens) {
       const opts = Array.from($("lengthSelect").options).map((o) => Number(o.value));
       const nearest = opts.reduce((a, b) => (Math.abs(b - p.max_tokens) < Math.abs(a - p.max_tokens) ? b : a));
       $("lengthSelect").value = String(nearest);
     }
     $("instrumentalToggle").checked = Boolean(p.instrumental);
+    $("seedInput").value = p.seed != null && p.seed !== "" ? String(p.seed) : "";
     $("abcInput").value = p.abc || "";
-    if (p.abc) $("advancedDrawer").open = true;
+    if ($("targetAlbumSelect")) {
+      if (p.album_id && !Array.from($("targetAlbumSelect").options).some((o) => o.value === p.album_id)) {
+        const dynOpt = document.createElement("option");
+        dynOpt.value = p.album_id;
+        dynOpt.textContent = `albums/${p.album_id}`;
+        $("targetAlbumSelect").appendChild(dynOpt);
+      }
+      $("targetAlbumSelect").value = p.album_id || "";
+    }
+    if ($("targetStemInput")) {
+      $("targetStemInput").value = p.track_stem || "";
+    }
+    if (p.abc || (p.seed != null && p.seed !== "")) $("advancedDrawer").open = true;
     highlightActiveChips();
+    updateOutputPreview();
     if (!silent) toast(`Loaded: ${p.name}`, "ok");
+  }
+
+  async function loadAlbumTrackIntoStudio(trackOrDetail, asRemix = false) {
+    try {
+      const detail =
+        trackOrDetail.lyrics !== undefined || trackOrDetail.concept !== undefined
+          ? trackOrDetail
+          : await api(trackOrDetail.detail_url);
+      const baseTitle = detail.base_title || detail.title || "Untitled Track";
+      const numPrefix =
+        !asRemix && detail.track_num != null && !/^\d+\s*[—–\-:]/.test(baseTitle)
+          ? `${String(detail.track_num).padStart(2, "0")} — `
+          : "";
+      const composerTitle = asRemix ? `${baseTitle} (Remix)` : `${numPrefix}${baseTitle}`;
+      const baseStem = detail.txt_stem || sanitizeStemPreview(detail.track_id || baseTitle, "track");
+      const targetStem = asRemix ? `${baseStem}_remix` : baseStem;
+      const hostPlat = getHostPlatformTag();
+      applyPreset({
+        name: `${detail.album_title ? detail.album_title + " · " : ""}${baseTitle} → _${hostPlat}`,
+        title: composerTitle.slice(0, 120),
+        style: detail.style || detail.genre || "",
+        lyrics: detail.lyrics || "",
+        cot: detail.cot || "melody",
+        ode_steps: detail.ode_steps || 32,
+        max_tokens: detail.max_tokens || 5000,
+        precision: state.models && state.models.backend === "torch" ? "bf16" : "8bit",
+        instrumental: Boolean(detail.instrumental),
+        seed: detail.seed ?? null,
+        abc: detail.abc || "",
+        album_id: detail.album_id || "",
+        track_stem: targetStem,
+      });
+      switchTab("create");
+      const composer = document.querySelector(".composer-panel");
+      if (composer) composer.scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (err) {
+      toast(err.message, "error");
+    }
   }
 
   function toggleStyleTag(tag) {
@@ -270,7 +565,12 @@
   const STEP_ORDER = ["loading", "planning", "semantic", "synthesis", "decoding"];
 
   function renderJob(job) {
+    const wasRunning = Boolean(state.job && state.job.status === "running");
     state.job = job;
+    const nowRunning = Boolean(job && job.status === "running");
+    if (wasRunning !== nowRunning && state.albums.length > 0) {
+      renderAlbumList();
+    }
     const panel = $("jobPanel");
 
     if (!job || job.status === "idle") {
@@ -297,7 +597,9 @@
     }
     if (job.rate > 0 && job.unit === "tokens") parts.push(`${job.rate} tok/s`);
     if (job.estimated_audio_seconds) parts.push(`~${job.estimated_audio_seconds}s audio`);
-    $("jobDetailMetrics").textContent = parts.join(" · ") || (isRunning ? "Working on Apple Silicon GPU..." : job.status);
+    const jobPlat = (job.params && job.params.platform) || getHostPlatformTag();
+    const gpuLabel = jobPlat === "win" ? "Windows CUDA GPU" : "macOS Apple Silicon GPU";
+    $("jobDetailMetrics").textContent = parts.join(" · ") || (isRunning ? `Working on ${gpuLabel} (_${jobPlat})...` : job.status);
 
     const activeIdx = job.status === "completed" ? STEP_ORDER.length : STEP_ORDER.indexOf(job.stage);
     document.querySelectorAll("#jobStepper .step").forEach((el) => {
@@ -326,9 +628,10 @@
     const analyzing = state.analysisJob && state.analysisJob.status === "running";
     const ready = state.models && state.models.ready;
 
+    const hostPlat = getHostPlatformTag();
     if (running) {
       btn.disabled = true;
-      txt.textContent = "Generating on Apple Silicon...";
+      txt.textContent = hostPlat === "win" ? "Generating (_win on CUDA)..." : "Generating (_mac on MLX)...";
     } else if (analyzing) {
       btn.disabled = true;
       txt.textContent = "GPU Busy (Analyzing Audio)...";
@@ -337,7 +640,7 @@
       txt.textContent = "Download YuE2-3B Weights First";
     } else {
       btn.disabled = false;
-      txt.textContent = "Generate Song";
+      txt.textContent = `Generate Song (_${hostPlat})`;
     }
   }
 
@@ -359,6 +662,8 @@
       top_p: Number($("topPInput").value),
       repetition_penalty: Number($("repInput").value),
       abc: $("abcInput").value.trim() || null,
+      album_id: ($("targetAlbumSelect") && $("targetAlbumSelect").value) || null,
+      track_stem: ($("targetStemInput") && $("targetStemInput").value.trim()) || null,
     };
 
     if (!payload.style) {
@@ -383,35 +688,60 @@
   }
 
   // --- Album Library ---
-  function toQueueItemFromAlbumTrack(track) {
-    const metaBits = [track.album_title, track.artist];
+  function toQueueItemFromAlbumTrack(track, explicitVerKey = null) {
+    const ver = resolveTrackVersion(track, explicitVerKey);
+    const vkey = ver.key || "default";
+    const hasPlatTag = vkey === "mac" || vkey === "win" || vkey === "linux";
+    const platBadge = hasPlatTag ? `${platformIcon(vkey)} ${platformLabel(vkey)}` : null;
+    const metaBits = [platBadge, track.album_title, track.artist];
     if (track.bpm) metaBits.push(track.bpm);
     if (track.key) metaBits.push(track.key);
     return {
-      id: `album:${track.id}`,
-      title: track.title,
+      id: `album:${track.album_id}/${ver.track_id}`,
+      groupKey: trackGroupKey(track),
+      versionKey: vkey,
+      versions: track.versions || {},
+      rawTrack: track,
+      title: hasPlatTag ? `${track.title} [${platformLabel(vkey)}]` : track.title,
       baseSubtitle: metaBits.filter(Boolean).join(" · "),
-      audio_url: track.audio_url,
-      download_name: `${track.album_id}-${track.track_id}`,
+      audio_url: ver.audio_url,
+      download_name: `${track.album_id}-${ver.track_id}`,
       album_title: track.album_title,
       artist: track.artist,
       album_id: track.album_id,
     };
   }
 
+  function syncPlatformPrefButtons() {
+    document.querySelectorAll("#platformPrefGroup .ver-seg-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.plat === state.preferredPlatform);
+    });
+  }
+
   async function refreshAlbums() {
     try {
       const data = await api("/api/albums");
       const albums = (data.albums || []).slice();
-      // Guarantee newest-on-top ordering for both albums and tracks within each album
+      // Audio tracks newest-on-top; draft (.txt) tracks in natural tracklist order (#01..#NN)
       albums.forEach((album) => {
-        album.tracks = (album.tracks || []).slice().sort((a, b) => (b.generated_ts || 0) - (a.generated_ts || 0));
+        album.tracks = (album.tracks || []).slice().sort((a, b) => {
+          const aAudio = a.has_audio !== false ? 0 : 1;
+          const bAudio = b.has_audio !== false ? 0 : 1;
+          if (aAudio !== bAudio) return aAudio - bAudio;
+          if (aAudio === 0) return (b.generated_ts || 0) - (a.generated_ts || 0);
+          const aNum = a.track_num != null ? a.track_num : 9999;
+          const bNum = b.track_num != null ? b.track_num : 9999;
+          if (aNum !== bNum) return aNum - bNum;
+          return String(a.track_id || "").localeCompare(String(b.track_id || ""));
+        });
       });
       albums.sort((a, b) => (b.generated_ts || 0) - (a.generated_ts || 0));
       state.albums = albums;
       if (state.selectedAlbumId !== "all" && !state.albums.some((a) => a.id === state.selectedAlbumId)) {
         state.selectedAlbumId = "all";
       }
+      syncTargetAlbumOptions();
+      syncPlatformPrefButtons();
       renderAlbumTabs();
       renderAlbumList();
     } catch (err) {
@@ -419,18 +749,36 @@
     }
   }
 
-  async function playGeneratedSongById(songId) {
+  async function playGeneratedSongById(songId, albumId = null, albumTrackId = null) {
     try {
+      if (albumId && albumTrackId) {
+        const album = state.albums.find((a) => a.id === albumId);
+        if (album) {
+          for (const tr of album.tracks || []) {
+            const versions = tr.versions || {};
+            const matchedKey = Object.keys(versions).find((k) => versions[k].track_id === albumTrackId);
+            if (matchedKey || tr.track_id === albumTrackId) {
+              if (matchedKey) state.selectedTrackVersion[trackGroupKey(tr)] = matchedKey;
+              renderAlbumList();
+              const item = toQueueItemFromAlbumTrack(tr, matchedKey || null);
+              playFromQueue([item], 0);
+              return;
+            }
+          }
+        }
+      }
       const song = await api(`/api/songs/${encodeURIComponent(songId)}`);
       if (!song) return;
+      const plat = song.platform || getHostPlatformTag();
+      const platTag = `${platformIcon(plat)} ${platformLabel(plat)}`;
       const item = {
         id: `song:${song.id}`,
-        title: song.title,
-        baseSubtitle: `Generated · ${song.precision} · ${song.ode_steps} steps · 48kHz FLAC`,
+        title: `${song.title} [${platformLabel(plat)}]`,
+        baseSubtitle: `${platTag} · Generated · ${song.precision} · ${song.ode_steps} steps · 48kHz FLAC`,
         audio_url: song.audio_url,
         download_name: `${song.id}.flac`,
         album_title: "YuE2 Studio",
-        artist: "Generated Track",
+        artist: `Generated (${platformLabel(plat)})`,
       };
       playFromQueue([item], 0);
     } catch (err) {
@@ -461,12 +809,18 @@
     tabsEl.appendChild(allBtn);
 
     state.albums.forEach((album) => {
+      const isDraftOnly = (album.audio_track_count ?? album.track_count) === 0;
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "album-tab" + (state.selectedAlbumId === album.id ? " active" : "");
+      btn.className =
+        "album-tab" +
+        (state.selectedAlbumId === album.id ? " active" : "") +
+        (isDraftOnly ? " album-tab-draft" : "");
       btn.innerHTML = `<span class="album-tab-name"></span><span class="album-tab-count mono">${album.track_count}</span>`;
       btn.querySelector(".album-tab-name").textContent = album.title;
-      btn.title = `${album.title} — ${album.artist}\nGenerated: ${fmtTimestamp(album.generated_at, true)} (${album.track_count} tracks)`;
+      btn.title = isDraftOnly
+        ? `${album.title} — ${album.artist}\nDraft album (${album.track_count} prompts ready to generate)`
+        : `${album.title} — ${album.artist}\nGenerated: ${fmtTimestamp(album.generated_at, true)} (${album.track_count} tracks)`;
       btn.addEventListener("click", () => {
         state.selectedAlbumId = album.id;
         state.collapsedAlbums.delete(album.id);
@@ -486,7 +840,8 @@
         !q ||
         (album.title || "").toLowerCase().includes(q) ||
         (album.artist || "").toLowerCase().includes(q) ||
-        (album.concept || "").toLowerCase().includes(q);
+        (album.concept || "").toLowerCase().includes(q) ||
+        (album.languages || "").toLowerCase().includes(q);
 
       const tracks = (album.tracks || []).filter((t) => {
         if (albumMatches) return true;
@@ -496,7 +851,8 @@
           (t.genre || "").toLowerCase().includes(q) ||
           (t.mood || "").toLowerCase().includes(q) ||
           (t.key || "").toLowerCase().includes(q) ||
-          (t.bpm || "").toLowerCase().includes(q)
+          (t.bpm || "").toLowerCase().includes(q) ||
+          (t.language || "").toLowerCase().includes(q)
         );
       });
 
@@ -531,7 +887,12 @@
 
   function renderAlbumList() {
     const totalTracks = state.albums.reduce((acc, a) => acc + (a.track_count || 0), 0);
-    $("libraryCount").textContent = `${state.albums.length} albums · ${totalTracks} tracks`;
+    const totalAudio = state.albums.reduce((acc, a) => acc + (a.audio_track_count ?? a.track_count ?? 0), 0);
+    const totalDrafts = state.albums.reduce((acc, a) => acc + (a.draft_track_count || 0), 0);
+    $("libraryCount").textContent =
+      totalDrafts > 0
+        ? `${state.albums.length} albums · ${totalAudio} audio · ${totalDrafts} drafts`
+        : `${state.albums.length} albums · ${totalTracks} tracks`;
     syncCollapseAllBtn();
 
     const groups = getFilteredAlbumGroups();
@@ -542,13 +903,17 @@
         <div class="empty-state">
           <div class="empty-icon">♫</div>
           <div class="empty-title">${state.albums.length ? "No matching album tracks" : "No albums found"}</div>
-          <p class="muted">${state.albums.length ? "Try a different filter or select All Albums." : "Add album folders with audio files into <code>albums/</code>."}</p>
+          <p class="muted">${state.albums.length ? "Try a different filter or select All Albums." : "Add album folders with audio or .txt prompts into <code>albums/</code>."}</p>
         </div>`;
       return;
     }
 
-    const visibleFlatTracks = [];
-    groups.forEach((g) => g.tracks.forEach((t) => visibleFlatTracks.push(t)));
+    const visiblePlayableTracks = [];
+    groups.forEach((g) =>
+      g.tracks.forEach((t) => {
+        if (t.has_audio !== false) visiblePlayableTracks.push(t);
+      })
+    );
 
     list.innerHTML = "";
     groups.forEach(({ album, tracks }) => {
@@ -556,7 +921,15 @@
       const section = document.createElement("div");
       section.className = "album-group" + (isCollapsed ? " collapsed" : "");
 
-      const albumTrackIds = new Set(tracks.map((t) => `album:${t.id}`));
+      const playableAlbumTracks = tracks.filter((t) => t.has_audio !== false);
+      const draftAlbumCount = tracks.length - playableAlbumTracks.length;
+      const albumTrackIds = new Set();
+      playableAlbumTracks.forEach((t) => {
+        albumTrackIds.add(`album:${t.id}`);
+        Object.values(t.versions || {}).forEach((v) => {
+          albumTrackIds.add(`album:${t.album_id}/${v.track_id}`);
+        });
+      });
       const isAlbumActive = state.currentTrack && albumTrackIds.has(state.currentTrack.id);
       const isAlbumPlaying = isAlbumActive && !audioEl.paused;
 
@@ -577,9 +950,26 @@
       const albumGenShort = fmtTimestamp(album.generated_at, false);
       const firstGenFull = fmtTimestamp(album.first_generated_at, true);
       const albumTimeTooltip =
-        album.first_generated_at && album.first_generated_at !== album.generated_at
+        playableAlbumTracks.length === 0
+          ? `Prompts prepared: ${albumGenFull}`
+          : album.first_generated_at && album.first_generated_at !== album.generated_at
           ? `Latest track generated: ${albumGenFull}\nEarliest track generated: ${firstGenFull}`
           : `Generated: ${albumGenFull}`;
+
+      let countBadgeText = `${tracks.length} tracks · ${fmtTime(album.total_seconds)}`;
+      let countBadgeClass = "badge badge-accent mono";
+      if (playableAlbumTracks.length === 0) {
+        countBadgeText = `${tracks.length} prompts · Draft`;
+        countBadgeClass = "badge badge-draft mono";
+      } else if (draftAlbumCount > 0) {
+        countBadgeText = `${playableAlbumTracks.length} audio · ${draftAlbumCount} drafts · ${fmtTime(album.total_seconds)}`;
+      }
+      const platCounts = [];
+      if (album.mac_track_count > 0) platCounts.push(`🍎 ${album.mac_track_count}`);
+      if (album.win_track_count > 0) platCounts.push(`🪟 ${album.win_track_count}`);
+      const platSummaryHtml = platCounts.length
+        ? `<span class="badge mono" title="Available platform renders in this album">${platCounts.join(" · ")}</span>`
+        : "";
 
       const headerMeta = document.createElement("div");
       headerMeta.className = "album-header-meta";
@@ -587,16 +977,18 @@
         <div class="album-title-row">
           <span class="album-chevron" aria-hidden="true">${isCollapsed ? "▸" : "▾"}</span>
           <span class="album-title"></span>
-          <span class="badge badge-accent mono">${tracks.length} tracks · ${fmtTime(album.total_seconds)}</span>
+          <span class="${countBadgeClass}">${countBadgeText}</span>
+          ${platSummaryHtml}
           <span class="timestamp-pill mono" title=""></span>
         </div>
         <div class="album-sub muted"></div>
         ${album.concept ? '<div class="album-concept muted"></div>' : ""}`;
       headerMeta.querySelector(".album-title").textContent = album.title;
       const albumTsEl = headerMeta.querySelector(".timestamp-pill");
-      albumTsEl.textContent = `🕒 ${albumGenShort}`;
+      albumTsEl.textContent = playableAlbumTracks.length === 0 ? `✦ ${albumGenShort}` : `🕒 ${albumGenShort}`;
       albumTsEl.title = albumTimeTooltip;
-      headerMeta.querySelector(".album-sub").textContent = `${album.artist} · albums/${album.id}`;
+      const langSuffix = album.languages ? ` · ${album.languages}` : "";
+      headerMeta.querySelector(".album-sub").textContent = `${album.artist} · albums/${album.id}${langSuffix}`;
       if (album.concept) {
         headerMeta.querySelector(".album-concept").textContent = album.concept;
       }
@@ -614,22 +1006,37 @@
         toggleAlbumCollapse(album.id);
       });
 
-      const playAlbumBtn = document.createElement("button");
-      playAlbumBtn.type = "button";
-      playAlbumBtn.className = "btn-secondary btn-compact album-play-btn";
-      playAlbumBtn.textContent = isAlbumPlaying ? "❚❚ Pause" : "▶ Play Album";
-      playAlbumBtn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        if (isAlbumActive) {
-          togglePlayPause();
-        } else {
-          state.collapsedAlbums.delete(album.id);
-          const queue = tracks.map(toQueueItemFromAlbumTrack);
-          playFromQueue(queue, 0);
-        }
-      });
+      if (playableAlbumTracks.length > 0) {
+        const playAlbumBtn = document.createElement("button");
+        playAlbumBtn.type = "button";
+        playAlbumBtn.className = "btn-secondary btn-compact album-play-btn";
+        playAlbumBtn.textContent = isAlbumPlaying ? "❚❚ Pause" : "▶ Play Album";
+        playAlbumBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          if (isAlbumActive) {
+            togglePlayPause();
+          } else {
+            state.collapsedAlbums.delete(album.id);
+            const queue = playableAlbumTracks.map(toQueueItemFromAlbumTrack);
+            playFromQueue(queue, 0);
+          }
+        });
+        headerActions.append(collapseBtn, playAlbumBtn);
+      } else if (tracks.length > 0) {
+        const loadFirstBtn = document.createElement("button");
+        loadFirstBtn.type = "button";
+        loadFirstBtn.className = "btn-secondary btn-compact album-play-btn";
+        loadFirstBtn.textContent = "✦ Load #01";
+        loadFirstBtn.title = "Load first track prompt & lyrics into Studio Composer";
+        loadFirstBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          loadAlbumTrackIntoStudio(tracks[0], false);
+        });
+        headerActions.append(collapseBtn, loadFirstBtn);
+      } else {
+        headerActions.append(collapseBtn);
+      }
 
-      headerActions.append(collapseBtn, playAlbumBtn);
       header.append(headerMeta, headerActions);
       section.appendChild(header);
 
@@ -638,34 +1045,67 @@
         tracksWrap.className = "album-tracks";
 
         tracks.forEach((track) => {
-          const trackKey = `album:${track.id}`;
-          const isCurrent = state.currentTrack && state.currentTrack.id === trackKey;
-          const isPlaying = isCurrent && !audioEl.paused;
+          const hasAudio = track.has_audio !== false;
+          const versions = track.versions || {};
+          const activeVer = hasAudio ? resolveTrackVersion(track) : null;
+          const gkey = trackGroupKey(track);
+          const trackKey = hasAudio ? `album:${track.album_id}/${activeVer.track_id}` : `album:${track.id}`;
+          const isGroupCurrent =
+            hasAudio &&
+            state.currentTrack &&
+            (state.currentTrack.id === trackKey || state.currentTrack.groupKey === gkey);
+          const isPlaying = isGroupCurrent && !audioEl.paused;
 
           const card = document.createElement("div");
-          card.className = "song-card" + (isCurrent ? " playing" : "");
+          card.className = "song-card" + (isGroupCurrent ? " playing" : "") + (!hasAudio ? " draft-card" : "");
           card.dataset.trackKey = trackKey;
+
+          const playSpecificVersion = (verKey) => {
+            state.selectedTrackVersion[gkey] = verKey;
+            const targetVer = resolveTrackVersion(track, verKey);
+            const targetItemId = `album:${track.album_id}/${targetVer.track_id}`;
+            if (state.currentTrack && state.currentTrack.id === targetItemId) {
+              togglePlayPause();
+              return;
+            }
+            const queue = visiblePlayableTracks.map((t) =>
+              trackGroupKey(t) === gkey ? toQueueItemFromAlbumTrack(t, verKey) : toQueueItemFromAlbumTrack(t)
+            );
+            const startIdx = Math.max(0, queue.findIndex((item) => item.id === targetItemId));
+            playFromQueue(queue, startIdx);
+          };
 
           const playBtn = document.createElement("button");
           playBtn.type = "button";
-          playBtn.className = "play-circle";
-          playBtn.textContent = isPlaying ? "❚❚" : "▶";
-          playBtn.title = isPlaying ? "Pause" : "Play (auto-plays next tracks)";
-          playBtn.addEventListener("click", () => {
-            if (isCurrent) {
-              togglePlayPause();
-            } else {
-              const queue = visibleFlatTracks.map(toQueueItemFromAlbumTrack);
-              const startIdx = Math.max(0, queue.findIndex((item) => item.id === trackKey));
-              playFromQueue(queue, startIdx);
-            }
-          });
+          if (hasAudio) {
+            playBtn.className = "play-circle";
+            playBtn.textContent = isPlaying ? "❚❚" : "▶";
+            playBtn.title = isPlaying
+              ? "Pause"
+              : `Play ${activeVer.key === "mac" || activeVer.key === "win" ? platformLabel(activeVer.key) + " version" : "track"}`;
+            playBtn.addEventListener("click", () => {
+              if (isGroupCurrent && state.currentTrack.id === trackKey) {
+                togglePlayPause();
+              } else {
+                playSpecificVersion(activeVer.key);
+              }
+            });
+          } else {
+            playBtn.className = "play-circle draft-circle";
+            playBtn.textContent = "✦";
+            playBtn.title = "Load prompt & lyrics into Studio Composer to generate";
+            playBtn.addEventListener("click", () => loadAlbumTrackIntoStudio(track, false));
+          }
 
           const info = document.createElement("div");
           info.className = "song-info";
           const numPrefix = track.track_num != null ? String(track.track_num).padStart(2, "0") : null;
-          const trackGenShort = fmtTimestamp(track.generated_at || track.created_at, false);
-          const trackGenFull = fmtTimestamp(track.generated_at || track.created_at, true);
+          const displayGenIso = (activeVer && activeVer.generated_at) || track.generated_at || track.created_at;
+          const trackGenShort = fmtTimestamp(displayGenIso, false);
+          const trackGenFull = fmtTimestamp(displayGenIso, true);
+          const durSec = activeVer ? activeVer.audio_seconds : track.audio_seconds;
+          const fmtName = activeVer ? activeVer.format : track.format;
+          const sizeMb = activeVer ? activeVer.file_size_mb : track.file_size_mb;
           info.innerHTML = `
             <div class="song-title-line">
               ${numPrefix ? `<span class="track-num mono">#${numPrefix}</span>` : ""}
@@ -674,18 +1114,91 @@
             </div>
             <div class="song-style"></div>
             <div class="badges-row">
-              <span class="badge badge-accent mono">${fmtTime(track.audio_seconds)}</span>
+              ${
+                hasAudio
+                  ? `<span class="badge badge-accent mono">${fmtTime(durSec)}</span>`
+                  : '<span class="badge badge-draft">Prompt Ready</span>'
+              }
               ${track.bpm ? `<span class="badge mono">${track.bpm}</span>` : ""}
               ${track.key ? `<span class="badge mono">${track.key}</span>` : ""}
+              ${track.language ? `<span class="badge">${track.language}</span>` : ""}
               ${track.instrumental ? '<span class="badge">Instrumental</span>' : ""}
               ${track.has_abc ? '<span class="badge">ABC Score</span>' : ""}
-              <span class="badge mono">${track.format} · ${track.file_size_mb} MB</span>
+              ${
+                hasAudio
+                  ? `<span class="badge mono">${fmtName} · ${sizeMb} MB</span>`
+                  : `<span class="badge mono">${track.ode_steps || 32} steps · ${track.max_tokens || 5000} tok</span>`
+              }
             </div>`;
           info.querySelector(".song-title").textContent = track.title;
           const trTsEl = info.querySelector(".track-timestamp");
-          trTsEl.textContent = `🕒 ${trackGenShort}`;
-          trTsEl.title = `Generated: ${trackGenFull}`;
+          trTsEl.textContent = hasAudio ? `🕒 ${trackGenShort}` : "✦ Draft";
+          trTsEl.title = hasAudio ? `Generated: ${trackGenFull}` : `Prompt prepared: ${trackGenFull}`;
           info.querySelector(".song-style").textContent = track.genre || track.style || album.artist;
+
+          const showPlatformRow =
+            hasAudio && Boolean(versions.mac || versions.win || versions.linux || Object.keys(versions).length > 1);
+          if (showPlatformRow) {
+            const verRow = document.createElement("div");
+            verRow.className = "version-switch-row";
+            const counterpartAct = getCounterpartAction(track);
+
+            ["mac", "win"].forEach((pkey) => {
+              const ver = versions[pkey];
+              if (!ver) return;
+              const btn = document.createElement("button");
+              btn.type = "button";
+              const icon = platformIcon(pkey);
+              const lbl = platformLabel(pkey);
+              const isVerActive = activeVer && activeVer.key === pkey;
+              const isVerPlaying =
+                isGroupCurrent && state.currentTrack.versionKey === pkey && !audioEl.paused;
+              btn.className =
+                `ver-pill ver-${pkey}` +
+                (isVerActive ? " active" : "") +
+                (isVerPlaying ? " playing" : "");
+              btn.textContent = `${isVerPlaying ? "❚❚" : "▶"} ${icon} ${lbl} · ${fmtTime(ver.audio_seconds)}`;
+              btn.title = `Listen to ${lbl} version (${ver.track_id})`;
+              btn.addEventListener("click", () => playSpecificVersion(pkey));
+              verRow.appendChild(btn);
+            });
+
+            if (counterpartAct) {
+              const cpBtn = document.createElement("button");
+              cpBtn.type = "button";
+              cpBtn.disabled = !counterpartAct.enabled;
+              cpBtn.className =
+                "ver-pill " +
+                (counterpartAct.enabled ? "ver-counterpart-active" : "ver-counterpart-disabled");
+              cpBtn.textContent = counterpartAct.label;
+              cpBtn.title = counterpartAct.tooltip;
+              if (counterpartAct.enabled) {
+                cpBtn.addEventListener("click", () =>
+                  triggerCounterpartGeneration(track.album_id, counterpartAct.sourceVer.track_id)
+                );
+              }
+              verRow.appendChild(cpBtn);
+            }
+
+            if (versions.default) {
+              const ver = versions.default;
+              const isVerActive = activeVer && activeVer.key === "default";
+              const isVerPlaying =
+                isGroupCurrent && state.currentTrack.versionKey === "default" && !audioEl.paused;
+              const origBtn = document.createElement("button");
+              origBtn.type = "button";
+              origBtn.className =
+                "ver-pill ver-default" +
+                (isVerActive ? " active" : "") +
+                (isVerPlaying ? " playing" : "");
+              origBtn.textContent = `${isVerPlaying ? "❚❚" : "▶"} ♫ Orig · ${fmtTime(ver.audio_seconds)}`;
+              origBtn.title = `Listen to un-suffixed version (${ver.track_id})`;
+              origBtn.addEventListener("click", () => playSpecificVersion("default"));
+              verRow.appendChild(origBtn);
+            }
+
+            info.appendChild(verRow);
+          }
 
           const actions = document.createElement("div");
           actions.className = "song-actions";
@@ -693,18 +1206,35 @@
           const inspectBtn = document.createElement("button");
           inspectBtn.type = "button";
           inspectBtn.className = "btn-icon";
-          inspectBtn.title = "Inspect Lyrics, Concept & Style Prompt";
+          inspectBtn.title = "Inspect Lyrics, Versions, Concept & Style Prompt";
           inspectBtn.textContent = "☰";
-          inspectBtn.addEventListener("click", () => openAlbumTrackModal(track));
+          inspectBtn.addEventListener("click", () => openAlbumTrackModal(track, activeVer ? activeVer.key : null));
 
-          const dlLink = document.createElement("a");
-          dlLink.className = "btn-icon";
-          dlLink.href = track.audio_url;
-          dlLink.download = `${track.album_id}-${track.track_id}`;
-          dlLink.title = `Download ${track.format}`;
-          dlLink.textContent = "↓";
+          if (hasAudio) {
+            const loadBtn = document.createElement("button");
+            loadBtn.type = "button";
+            loadBtn.className = "btn-icon";
+            loadBtn.title = `Load into Composer (generates _${getHostPlatformTag()} version)`;
+            loadBtn.textContent = "✦";
+            loadBtn.addEventListener("click", () => loadAlbumTrackIntoStudio(track, false));
 
-          actions.append(inspectBtn, dlLink);
+            const dlLink = document.createElement("a");
+            dlLink.className = "btn-icon";
+            dlLink.href = activeVer.audio_url;
+            dlLink.download = `${track.album_id}-${activeVer.track_id}`;
+            dlLink.title = `Download ${activeVer.label} (${activeVer.format})`;
+            dlLink.textContent = "↓";
+            actions.append(loadBtn, inspectBtn, dlLink);
+          } else {
+            const loadBtn = document.createElement("button");
+            loadBtn.type = "button";
+            loadBtn.className = "btn-secondary btn-compact btn-load-draft";
+            loadBtn.title = `Load into Studio Composer (generates _${getHostPlatformTag()})`;
+            loadBtn.textContent = "✦ Load";
+            loadBtn.addEventListener("click", () => loadAlbumTrackIntoStudio(track, false));
+            actions.append(loadBtn, inspectBtn);
+          }
+
           card.append(playBtn, info, actions);
           tracksWrap.appendChild(card);
         });
@@ -1030,49 +1560,168 @@
   }
 
   // --- Detail Modal ---
-  async function openAlbumTrackModal(track) {
+  async function openAlbumTrackModal(track, preferredVerKey = null) {
     try {
       const detail = await api(track.detail_url);
-      state.modalSong = {
-        ...detail,
-        cot: "melody",
-        precision: (state.models && state.models.backend === "torch") ? "bf16" : "8bit",
+      const hasAudio = detail.has_audio !== false;
+      const versions = detail.versions || {};
+      let currentVerKey =
+        (preferredVerKey && versions[preferredVerKey] && preferredVerKey) ||
+        detail.active_version ||
+        Object.keys(versions)[0] ||
+        null;
+
+      const applyModalVersion = (vkey) => {
+        currentVerKey = vkey;
+        const ver = (vkey && versions[vkey]) || null;
+        const effAbc = ver && ver.abc !== undefined ? ver.abc : detail.abc;
+        const effSeconds = ver ? ver.audio_seconds : detail.audio_seconds;
+        const effFormat = ver ? ver.format : detail.format;
+        const effSize = ver ? ver.file_size_mb : detail.file_size_mb;
+        const effGenAt = (ver && ver.generated_at) || detail.generated_at || detail.created_at;
+        const effAudioUrl = ver ? ver.audio_url : detail.audio_url;
+        const effTrackId = ver ? ver.track_id : detail.track_id;
+
+        state.modalSong = {
+          ...detail,
+          abc: effAbc,
+          active_version: vkey,
+          cot: detail.cot || "melody",
+          precision: state.models && state.models.backend === "torch" ? "bf16" : "8bit",
+        };
+
+        const verSuffix =
+          vkey === "mac" || vkey === "win" ? ` [${platformLabel(vkey)}]` : "";
+        $("modalTitle").textContent = `${detail.title}${verSuffix}`;
+        $("modalStyle").textContent = detail.style || "(No style prompt file)";
+        $("modalLyrics").textContent = detail.lyrics || (detail.instrumental ? "(Instrumental)" : "(No lyrics file)");
+
+        const conceptParts = [];
+        if (detail.concept && detail.concept.trim()) conceptParts.push(detail.concept.trim());
+        if (detail.wordplay && detail.wordplay.trim()) conceptParts.push(`Science & Wordplay:\n${detail.wordplay.trim()}`);
+        const fullConcept = conceptParts.join("\n\n");
+        const hasConcept = Boolean(fullConcept);
+        $("modalConceptSection").classList.toggle("hidden", !hasConcept);
+        if (hasConcept) $("modalConcept").textContent = fullConcept;
+
+        $("modalBadges").innerHTML = `
+          ${
+            hasAudio
+              ? `<span class="badge badge-accent mono">${fmtTime(effSeconds)}</span>`
+              : '<span class="badge badge-draft">Prompt Ready</span>'
+          }
+          ${vkey === "mac" || vkey === "win" ? `<span class="badge badge-platform plat-${vkey} mono">${platformIcon(vkey)} _${vkey}</span>` : ""}
+          <span class="badge">${detail.album_title}</span>
+          <span class="badge">${detail.artist}</span>
+          ${detail.language ? `<span class="badge">${detail.language}</span>` : ""}
+          ${detail.bpm ? `<span class="badge mono">${detail.bpm}</span>` : ""}
+          ${detail.key ? `<span class="badge mono">${detail.key}</span>` : ""}
+          <span class="badge mono">${hasAudio ? effFormat : `${detail.ode_steps || 32} steps · ${detail.max_tokens || 5000} tok`}</span>
+        `;
+
+        const hasAbc = Boolean(effAbc && effAbc.trim());
+        $("modalAbcSection").classList.toggle("hidden", !hasAbc);
+        if (hasAbc) $("modalAbc").textContent = effAbc;
+
+        $("modalStatsLabel").textContent = "Track Metadata";
+        $("modalStats").innerHTML = hasAudio
+          ? `
+          <div class="stat-item"><span>Album</span></div>
+          <div class="stat-item"><span>File / Version</span></div>
+          <div class="stat-item"><span>Generated</span>${fmtTimestamp(effGenAt, true)}</div>
+          <div class="stat-item"><span>Duration / Format</span>${fmtTime(effSeconds)} · ${effFormat} (${effSize} MB)</div>
+        `
+          : `
+          <div class="stat-item"><span>Album</span></div>
+          <div class="stat-item"><span>Artist</span></div>
+          <div class="stat-item"><span>Languages</span></div>
+          <div class="stat-item"><span>Studio Settings</span>${detail.ode_steps || 32} steps · ${detail.max_tokens || 5000} tokens</div>
+        `;
+        const statItems = $("modalStats").querySelectorAll(".stat-item");
+        statItems[0].append(document.createTextNode(detail.album_title || "—"));
+        if (hasAudio) {
+          statItems[1].append(document.createTextNode(effTrackId || "—"));
+        } else {
+          statItems[1].append(document.createTextNode(detail.artist || "—"));
+          if (statItems[2]) statItems[2].append(document.createTextNode(detail.language || "—"));
+        }
+
+        const verSection = $("modalVersionSection");
+        const verBar = $("modalVersionBar");
+        const counterpartAct = getCounterpartAction(detail);
+        const showVerBar =
+          hasAudio && Boolean(versions.mac || versions.win || versions.linux || Object.keys(versions).length > 1);
+        verSection.classList.toggle("hidden", !showVerBar);
+        if (showVerBar) {
+          verBar.innerHTML = "";
+          ["mac", "win", "linux", "default"].forEach((k) => {
+            const v = versions[k];
+            if (!v) return;
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = `ver-pill ver-${k === "linux" ? "default" : k}` + (k === vkey ? " active" : "");
+            b.textContent = `▶ Listen ${platformIcon(k)} ${platformLabel(k)} (${fmtTime(v.audio_seconds)} · ${v.format})`;
+            b.addEventListener("click", () => {
+              applyModalVersion(k);
+              state.selectedTrackVersion[trackGroupKey(detail)] = k;
+              const qItem = toQueueItemFromAlbumTrack(detail, k);
+              playFromQueue([qItem], 0);
+            });
+            verBar.appendChild(b);
+          });
+
+          if (counterpartAct) {
+            const cpPill = document.createElement("button");
+            cpPill.type = "button";
+            cpPill.disabled = !counterpartAct.enabled;
+            cpPill.className =
+              "ver-pill " +
+              (counterpartAct.enabled ? "ver-counterpart-active" : "ver-counterpart-disabled");
+            cpPill.textContent = counterpartAct.label;
+            cpPill.title = counterpartAct.tooltip;
+            if (counterpartAct.enabled) {
+              cpPill.addEventListener("click", () =>
+                triggerCounterpartGeneration(detail.album_id, counterpartAct.sourceVer.track_id)
+              );
+            }
+            verBar.appendChild(cpPill);
+          }
+        }
+
+        const cpFooterBtn = $("modalCounterpartBtn");
+        if (cpFooterBtn) {
+          if (counterpartAct) {
+            cpFooterBtn.classList.remove("hidden");
+            cpFooterBtn.disabled = !counterpartAct.enabled;
+            cpFooterBtn.textContent = counterpartAct.label;
+            cpFooterBtn.title = counterpartAct.tooltip;
+            cpFooterBtn.onclick = counterpartAct.enabled
+              ? () => triggerCounterpartGeneration(detail.album_id, counterpartAct.sourceVer.track_id)
+              : null;
+          } else {
+            cpFooterBtn.classList.add("hidden");
+            cpFooterBtn.onclick = null;
+          }
+        }
+
+        const dlEl = $("modalDownloadLink");
+        const remixEl = $("modalRemixBtn");
+        const hostPlat = getHostPlatformTag();
+        if (hasAudio) {
+          dlEl.classList.remove("hidden");
+          dlEl.href = effAudioUrl;
+          dlEl.download = `${detail.album_id}-${effTrackId}`;
+          dlEl.textContent = `Download ${vkey === "mac" || vkey === "win" ? platformLabel(vkey) + " " : ""}${effFormat}`;
+          remixEl.className = "btn-secondary";
+          remixEl.textContent = `Load into Studio (→ _${hostPlat})`;
+        } else {
+          dlEl.classList.add("hidden");
+          remixEl.className = "btn-primary btn-compact";
+          remixEl.textContent = `✦ Load into Composer (→ _${hostPlat})`;
+        }
       };
-      $("modalTitle").textContent = detail.title;
-      $("modalStyle").textContent = detail.style || "(No style prompt file)";
-      $("modalLyrics").textContent = detail.lyrics || (detail.instrumental ? "(Instrumental)" : "(No lyrics file)");
 
-      const hasConcept = Boolean(detail.concept && detail.concept.trim());
-      $("modalConceptSection").classList.toggle("hidden", !hasConcept);
-      if (hasConcept) $("modalConcept").textContent = detail.concept;
-
-      $("modalBadges").innerHTML = `
-        <span class="badge badge-accent mono">${fmtTime(detail.audio_seconds)}</span>
-        <span class="badge">${detail.album_title}</span>
-        <span class="badge">${detail.artist}</span>
-        ${detail.bpm ? `<span class="badge mono">${detail.bpm}</span>` : ""}
-        ${detail.key ? `<span class="badge mono">${detail.key}</span>` : ""}
-        <span class="badge mono">${detail.format}</span>
-      `;
-
-      const hasAbc = Boolean(detail.abc && detail.abc.trim());
-      $("modalAbcSection").classList.toggle("hidden", !hasAbc);
-      if (hasAbc) $("modalAbc").textContent = detail.abc;
-
-      $("modalStatsLabel").textContent = "Track Metadata";
-      $("modalStats").innerHTML = `
-        <div class="stat-item"><span>Album</span></div>
-        <div class="stat-item"><span>Artist</span></div>
-        <div class="stat-item"><span>Generated</span>${fmtTimestamp(detail.generated_at || detail.created_at, true)}</div>
-        <div class="stat-item"><span>Duration / Format</span>${fmtTime(detail.audio_seconds)} · ${detail.format} (${detail.file_size_mb} MB)</div>
-      `;
-      const statItems = $("modalStats").querySelectorAll(".stat-item");
-      statItems[0].append(document.createTextNode(detail.album_title || "—"));
-      statItems[1].append(document.createTextNode(detail.artist || "—"));
-
-      $("modalDownloadLink").href = detail.audio_url;
-      $("modalDownloadLink").download = `${detail.album_id}-${detail.track_id}`;
-      $("modalDownloadLink").textContent = `Download ${detail.format}`;
+      applyModalVersion(currentVerKey);
       $("detailModal").classList.remove("hidden");
     } catch (err) {
       toast(err.message, "error");
@@ -1081,6 +1730,42 @@
 
   // --- Persistent Waveform Audio Player & Auto-Play Queue ---
   const audioEl = $("audioEl");
+
+  function renderPlayerVersionSwitch() {
+    const wrap = $("playerVersionSwitch");
+    if (!wrap) return;
+    const ct = state.currentTrack;
+    const versions = (ct && ct.versions) || {};
+    const avail = ["mac", "win", "linux", "default"].filter((k) => versions[k]);
+    if (!ct || avail.length < 2) {
+      wrap.classList.add("hidden");
+      wrap.innerHTML = "";
+      return;
+    }
+    wrap.classList.remove("hidden");
+    wrap.innerHTML = "";
+    avail.forEach((k) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ver-seg-btn" + (ct.versionKey === k ? " active" : "");
+      btn.textContent = `${platformIcon(k)} ${platformLabel(k)}`;
+      btn.title = `Switch playback to ${platformLabel(k)} version (${versions[k].track_id})`;
+      btn.addEventListener("click", () => switchCurrentTrackVersion(k));
+      wrap.appendChild(btn);
+    });
+  }
+
+  function switchCurrentTrackVersion(verKey) {
+    const ct = state.currentTrack;
+    if (!ct || !ct.rawTrack || !ct.versions || !ct.versions[verKey]) return;
+    if (ct.versionKey === verKey) return;
+    if (ct.groupKey) state.selectedTrackVersion[ct.groupKey] = verKey;
+    const nextItem = toQueueItemFromAlbumTrack(ct.rawTrack, verKey);
+    if (state.playQueueIndex >= 0 && state.playQueueIndex < state.playQueue.length) {
+      state.playQueue[state.playQueueIndex] = nextItem;
+    }
+    playTrack(nextItem, { keepQueue: true });
+  }
 
   function syncPlayerQueueUI() {
     const autoBtn = $("playerAutoNextBtn");
@@ -1094,6 +1779,8 @@
     const hasQueue = state.playQueue.length > 1;
     if (prevBtn) prevBtn.disabled = !state.currentTrack;
     if (nextBtn) nextBtn.disabled = !hasQueue;
+
+    renderPlayerVersionSwitch();
 
     if (state.currentTrack) {
       let sub = state.currentTrack.baseSubtitle || state.currentTrack.subtitle || "";
@@ -1283,11 +1970,11 @@
         toast(`Analysis failed: ${next.error || "Unknown error"}`, "error");
       }
     });
-    es.addEventListener("songs_updated", (e) => {
+    es.addEventListener("songs_updated", async (e) => {
       const payload = JSON.parse(e.data);
-      refreshAlbums();
+      await refreshAlbums();
       if (payload.song_id) {
-        playGeneratedSongById(payload.song_id);
+        playGeneratedSongById(payload.song_id, payload.album_id || null, payload.album_track_id || null);
       }
     });
     es.addEventListener("analyses_updated", (e) => {
@@ -1367,6 +2054,19 @@
   });
 
   $("styleInput").addEventListener("input", highlightActiveChips);
+  $("songTitle").addEventListener("input", updateOutputPreview);
+  if ($("targetAlbumSelect")) $("targetAlbumSelect").addEventListener("change", updateOutputPreview);
+  if ($("targetStemInput")) $("targetStemInput").addEventListener("input", updateOutputPreview);
+  document.querySelectorAll("#platformPrefGroup .ver-seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.preferredPlatform = btn.dataset.plat || "auto";
+      localStorage.setItem("yue2_preferred_platform", state.preferredPlatform);
+      // Clear per-card manual overrides when switching global preference so all cards follow the preference
+      state.selectedTrackVersion = {};
+      syncPlatformPrefButtons();
+      renderAlbumList();
+    });
+  });
   $("clearStyleBtn").addEventListener("click", () => {
     $("styleInput").value = "";
     highlightActiveChips();
@@ -1489,20 +2189,8 @@
   $("modalRemixBtn").addEventListener("click", () => {
     if (!state.modalSong) return;
     const s = state.modalSong;
-    applyPreset({
-      name: s.title,
-      title: `${s.base_title || s.title} (Remix)`,
-      style: s.style,
-      lyrics: s.lyrics,
-      cot: s.cot || "melody",
-      ode_steps: s.ode_steps || 16,
-      max_tokens: s.max_tokens || 2500,
-      precision: s.precision || "8bit",
-      instrumental: s.instrumental,
-      abc: s.abc || "",
-    });
     $("detailModal").classList.add("hidden");
-    switchTab("create");
+    loadAlbumTrackIntoStudio(s, false);
   });
 
   // --- Bootstrap ---
