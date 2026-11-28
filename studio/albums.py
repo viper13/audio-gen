@@ -274,9 +274,18 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
     album_artist = readme_info.get("artist") or ""
     album_concept = readme_info.get("concept") or ""
 
+    sibling_slugs = {
+        p.name.lower()
+        for p in album_dir.parent.iterdir()
+        if p.is_dir() and p != album_dir and not p.name.startswith(".")
+    }
+
     for _, _, meta, _ in matched_info:
-        if not album_title and meta.get("album"):
-            album_title = meta["album"]
+        cand_album = (meta.get("album") or "").strip()
+        if not album_title and cand_album:
+            cand_slug = re.sub(r"[^a-z0-9]+", "-", cand_album.lower()).strip("-")
+            if cand_album.lower() not in sibling_slugs and cand_slug not in sibling_slugs:
+                album_title = cand_album
         if not album_artist and meta.get("artist"):
             album_artist = meta["artist"]
         if album_title and album_artist:
