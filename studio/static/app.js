@@ -143,9 +143,8 @@
         renderJob(resp.job);
       }
       $("detailModal").classList.add("hidden");
-      switchTab("create");
-      const jobPanel = $("jobPanel");
-      if (jobPanel) jobPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      syncStatusAreaVisibility();
+      window.scrollTo({ top: 0, behavior: "smooth" });
       const cpInfo = resp.counterpart || {};
       toast(
         `Started _${cpInfo.target_platform || getHostPlatformTag()} generation from ${platformLabel(cpInfo.source_platform || "")} melody & settings`,
@@ -223,9 +222,8 @@
         renderJob(resp.job);
       }
       syncBatchButtons();
-      switchTab("create");
-      const jobPanel = $("jobPanel");
-      if (jobPanel) jobPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      syncStatusAreaVisibility();
+      window.scrollTo({ top: 0, behavior: "smooth" });
       toast(
         `Queued ${resp.queued_count} ungenerated track(s) in a row for _${resp.platform || getHostPlatformTag()}`,
         "ok"
@@ -363,13 +361,33 @@
     return data;
   }
 
-  // --- Tab Switching ---
+  // --- Tab Switching & Shared Status Visibility ---
+  function syncStatusAreaVisibility() {
+    const area = $("studioStatusArea");
+    if (!area) return;
+    const setupVisible = Boolean($("modelSetupCard") && !$("modelSetupCard").classList.contains("hidden"));
+    const jobVisible = Boolean($("jobPanel") && !$("jobPanel").classList.contains("hidden"));
+    const jobRunning = Boolean(state.job && state.job.status === "running");
+    const allowOnTab = state.activeTab === "create" || state.activeTab === "albums" || jobRunning;
+    const showArea = allowOnTab && (setupVisible || jobVisible);
+    area.classList.toggle("hidden", !showArea);
+    area.classList.toggle("wide", state.activeTab !== "create");
+  }
+
   function switchTab(tab) {
-    state.activeTab = tab;
-    $("tabCreate").classList.toggle("active", tab === "create");
-    $("tabAnalyze").classList.toggle("active", tab === "analyze");
-    $("createView").classList.toggle("hidden", tab !== "create");
-    $("analyzeView").classList.toggle("hidden", tab !== "analyze");
+    const nextTab = tab === "albums" || tab === "analyze" ? tab : "create";
+    state.activeTab = nextTab;
+    $("tabCreate").classList.toggle("active", nextTab === "create");
+    if ($("tabAlbums")) $("tabAlbums").classList.toggle("active", nextTab === "albums");
+    $("tabAnalyze").classList.toggle("active", nextTab === "analyze");
+    $("createView").classList.toggle("hidden", nextTab !== "create");
+    if ($("albumsView")) $("albumsView").classList.toggle("hidden", nextTab !== "albums");
+    $("analyzeView").classList.toggle("hidden", nextTab !== "analyze");
+    try {
+      const targetUrl = nextTab === "create" ? window.location.pathname + window.location.search : `#${nextTab}`;
+      window.history.replaceState(null, "", targetUrl);
+    } catch (_) {}
+    syncStatusAreaVisibility();
   }
 
   // --- System & Model UI ---
@@ -483,6 +501,7 @@
       renderAlbumList();
     }
     syncGenerateButton();
+    syncStatusAreaVisibility();
   }
 
   async function triggerDownload() {
@@ -597,24 +616,27 @@
       const baseStem = detail.txt_stem || sanitizeStemPreview(detail.track_id || baseTitle, "track");
       const targetStem = asRemix ? `${baseStem}_remix` : baseStem;
       const hostPlat = getHostPlatformTag();
-      applyPreset({
-        name: `${detail.album_title ? detail.album_title + " · " : ""}${baseTitle} → _${hostPlat}`,
-        title: composerTitle.slice(0, 120),
-        style: detail.style || detail.genre || "",
-        lyrics: detail.lyrics || "",
-        cot: detail.cot || "melody",
-        ode_steps: detail.ode_steps || 32,
-        max_tokens: detail.max_tokens || 5000,
-        precision: state.models && state.models.backend === "torch" ? "bf16" : "8bit",
-        instrumental: Boolean(detail.instrumental),
-        seed: detail.seed ?? null,
-        abc: detail.abc || "",
-        album_id: detail.album_id || "",
-        track_stem: targetStem,
-      });
+      applyPreset(
+        {
+          name: `${detail.album_title ? detail.album_title + " · " : ""}${baseTitle} → _${hostPlat}`,
+          title: composerTitle.slice(0, 120),
+          style: detail.style || detail.genre || "",
+          lyrics: detail.lyrics || "",
+          cot: detail.cot || "melody",
+          ode_steps: detail.ode_steps || 32,
+          max_tokens: detail.max_tokens || 5000,
+          precision: state.models && state.models.backend === "torch" ? "bf16" : "8bit",
+          instrumental: Boolean(detail.instrumental),
+          seed: detail.seed ?? null,
+          abc: detail.abc || "",
+          album_id: detail.album_id || "",
+          track_stem: targetStem,
+        },
+        true
+      );
       switchTab("create");
-      const composer = document.querySelector(".composer-panel");
-      if (composer) composer.scrollIntoView({ behavior: "smooth", block: "start" });
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      toast(`Loaded "${baseTitle}" into Create tab (→ _${hostPlat})`, "ok");
     } catch (err) {
       toast(err.message, "error");
     }
@@ -655,6 +677,7 @@
     if (!job || job.status === "idle") {
       panel.classList.add("hidden");
       syncGenerateButton();
+      syncStatusAreaVisibility();
       return;
     }
 
@@ -739,6 +762,7 @@
     syncGenerateButton();
     syncAnalyzeButton();
     syncBatchButtons();
+    syncStatusAreaVisibility();
   }
 
   function syncGenerateButton() {
@@ -801,6 +825,7 @@
         body: JSON.stringify(payload),
       });
       renderJob(job);
+      window.scrollTo({ top: 0, behavior: "smooth" });
       toast(`Started generating "${payload.title}"`, "ok");
     } catch (err) {
       toast(err.message, "error");
@@ -857,6 +882,9 @@
       });
       albums.sort((a, b) => (b.generated_ts || 0) - (a.generated_ts || 0));
       state.albums = albums;
+      if ($("tabAlbumsCount")) {
+        $("tabAlbumsCount").textContent = String(state.albums.length);
+      }
       if (state.selectedAlbumId !== "all" && !state.albums.some((a) => a.id === state.selectedAlbumId)) {
         state.selectedAlbumId = "all";
       }
@@ -1177,8 +1205,8 @@
         const loadFirstBtn = document.createElement("button");
         loadFirstBtn.type = "button";
         loadFirstBtn.className = "btn-secondary btn-compact album-play-btn";
-        loadFirstBtn.textContent = "✦ Load #01";
-        loadFirstBtn.title = "Load first track prompt & lyrics into Studio Composer";
+        loadFirstBtn.textContent = "✦ Load #01 Lyrics";
+        loadFirstBtn.title = "Load first track prompt & lyrics into Create tab";
         loadFirstBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
           loadAlbumTrackIntoStudio(tracks[0], false);
@@ -1242,7 +1270,7 @@
           } else {
             playBtn.className = "play-circle draft-circle";
             playBtn.textContent = "✦";
-            playBtn.title = "Load prompt & lyrics into Studio Composer to generate";
+            playBtn.title = "Load lyrics & prompt into Create tab to generate";
             playBtn.addEventListener("click", () => loadAlbumTrackIntoStudio(track, false));
           }
 
@@ -1359,12 +1387,13 @@
           inspectBtn.textContent = "☰";
           inspectBtn.addEventListener("click", () => openAlbumTrackModal(track, activeVer ? activeVer.key : null));
 
+          const loadLabel = track.instrumental ? "✦ Load Prompt" : "✦ Load Lyrics";
           if (hasAudio) {
             const loadBtn = document.createElement("button");
             loadBtn.type = "button";
-            loadBtn.className = "btn-icon";
-            loadBtn.title = `Load into Composer (generates _${getHostPlatformTag()} version)`;
-            loadBtn.textContent = "✦";
+            loadBtn.className = "btn-secondary btn-compact";
+            loadBtn.title = `Load lyrics & style into Create tab (generates _${getHostPlatformTag()} version)`;
+            loadBtn.textContent = loadLabel;
             loadBtn.addEventListener("click", () => loadAlbumTrackIntoStudio(track, false));
 
             const dlLink = document.createElement("a");
@@ -1378,8 +1407,8 @@
             const loadBtn = document.createElement("button");
             loadBtn.type = "button";
             loadBtn.className = "btn-secondary btn-compact btn-load-draft";
-            loadBtn.title = `Load into Studio Composer (generates _${getHostPlatformTag()})`;
-            loadBtn.textContent = "✦ Load";
+            loadBtn.title = `Load lyrics & style into Create tab (generates _${getHostPlatformTag()})`;
+            loadBtn.textContent = loadLabel;
             loadBtn.addEventListener("click", () => loadAlbumTrackIntoStudio(track, false));
             actions.append(loadBtn, inspectBtn);
           }
@@ -1856,17 +1885,18 @@
         const dlEl = $("modalDownloadLink");
         const remixEl = $("modalRemixBtn");
         const hostPlat = getHostPlatformTag();
+        const modalLoadNoun = detail.instrumental ? "Prompt" : "Lyrics";
         if (hasAudio) {
           dlEl.classList.remove("hidden");
           dlEl.href = effAudioUrl;
           dlEl.download = `${detail.album_id}-${effTrackId}`;
           dlEl.textContent = `Download ${vkey === "mac" || vkey === "win" ? platformLabel(vkey) + " " : ""}${effFormat}`;
           remixEl.className = "btn-secondary";
-          remixEl.textContent = `Load into Studio (→ _${hostPlat})`;
+          remixEl.textContent = `✦ Load ${modalLoadNoun} into Create (→ _${hostPlat})`;
         } else {
           dlEl.classList.add("hidden");
           remixEl.className = "btn-primary btn-compact";
-          remixEl.textContent = `✦ Load into Composer (→ _${hostPlat})`;
+          remixEl.textContent = `✦ Load ${modalLoadNoun} into Create (→ _${hostPlat})`;
         }
       };
 
@@ -2011,7 +2041,9 @@
     renderAlbumList();
     requestAnimationFrame(() => {
       const activeCard = document.querySelector(".song-card.playing");
-      if (activeCard) activeCard.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      if (state.activeTab === "albums" && activeCard) {
+        activeCard.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
     });
     drawWaveform();
     decodeWaveform(track.audio_url);
@@ -2142,6 +2174,7 @@
 
   // --- Wire Events ---
   $("tabCreate").addEventListener("click", () => switchTab("create"));
+  if ($("tabAlbums")) $("tabAlbums").addEventListener("click", () => switchTab("albums"));
   $("tabAnalyze").addEventListener("click", () => switchTab("analyze"));
 
   $("generateForm").addEventListener("submit", submitGenerate);
@@ -2366,6 +2399,12 @@
 
   // --- Bootstrap ---
   async function init() {
+    const initialHash = (window.location.hash || "").replace(/^#/, "").toLowerCase();
+    if (initialHash === "albums" || initialHash === "analyze") {
+      switchTab(initialHash);
+    } else {
+      switchTab("create");
+    }
     syncPlayerQueueUI();
     try {
       const [presets, sys, models, job, analysisJob] = await Promise.all([

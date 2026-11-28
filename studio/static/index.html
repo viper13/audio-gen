@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>YuE2 MLX Studio — Local AI Song Creation &amp; Music Analysis</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261128d" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261128f" />
 </head>
 <body>
   <div class="app-shell">
@@ -27,8 +27,9 @@
 
       <!-- Mode Tabs -->
       <nav class="mode-tabs" aria-label="Studio Mode">
-        <button id="tabCreate" class="mode-tab active" type="button" data-tab="create">✦ Create Song</button>
-        <button id="tabAnalyze" class="mode-tab" type="button" data-tab="analyze">🎛 Analyze &amp; Cover Audio</button>
+        <button id="tabCreate" class="mode-tab active" type="button" data-tab="create">✦ Create</button>
+        <button id="tabAlbums" class="mode-tab" type="button" data-tab="albums">♫ Albums <span id="tabAlbumsCount" class="tab-badge mono">0</span></button>
+        <button id="tabAnalyze" class="mode-tab" type="button" data-tab="analyze">🎛 Analyze</button>
       </nav>
 
       <div class="topbar-telemetry">
@@ -47,9 +48,84 @@
       </div>
     </header>
 
+    <!-- Shared Model Download & Live Generation Console -->
+    <div id="studioStatusArea" class="status-area hidden">
+      <!-- Model Download Setup Card (hidden once ready) -->
+      <div id="modelSetupCard" class="panel setup-card hidden">
+        <div class="setup-header">
+          <div>
+            <h2 id="setupCardTitle">Download YuE2-3B Weights</h2>
+            <p id="setupCardDesc" class="muted">Pre-converted Apple Silicon weights (<code>vanch007/mlx-Yue2-3B</code>, ~10.6 GB): 8-bit AR, BF16 acoustic NAR, and 48kHz Oobleck VAE.</p>
+          </div>
+          <button id="downloadModelBtn" class="btn-primary btn-compact" type="button">Download Weights</button>
+        </div>
+        <div id="downloadProgressWrap" class="progress-block hidden">
+          <div class="progress-meta">
+            <span id="downloadStatusText">Preparing download...</span>
+            <span id="downloadPctText" class="mono">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="downloadProgressBar" class="progress-fill" style="width: 0%"></div>
+          </div>
+        </div>
+        <div id="downloadErrorText" class="error-banner hidden"></div>
+      </div>
+
+      <!-- Live Generation Console -->
+      <div id="jobPanel" class="panel job-panel hidden">
+        <div class="job-header">
+          <div class="job-title-group">
+            <div id="jobEq" class="eq-bars" aria-hidden="true">
+              <span></span><span></span><span></span><span></span>
+            </div>
+            <div>
+              <div class="job-title" id="jobTitle">Generating...</div>
+              <div class="job-sub" id="jobStageLabel">Initializing pipeline...</div>
+            </div>
+          </div>
+          <div class="job-right-actions">
+            <span id="jobElapsed" class="mono muted">0.0s</span>
+            <button id="skipJobBtn" class="btn-secondary btn-compact hidden" type="button" title="Skip current track and continue batch queue">⏭ Skip</button>
+            <button id="cancelJobBtn" class="btn-danger btn-compact hidden" type="button">Cancel</button>
+          </div>
+        </div>
+
+        <div id="batchQueueBanner" class="batch-queue-banner hidden">
+          <div class="batch-banner-top">
+            <div class="batch-banner-left">
+              <span id="batchProgressPill" class="badge badge-accent mono">Batch 1 / 1</span>
+              <span id="batchAlbumLabel" class="batch-album-label muted"></span>
+            </div>
+            <span id="batchCountsLabel" class="mono muted">0 done</span>
+          </div>
+          <div id="batchUpcomingRow" class="batch-upcoming muted hidden"></div>
+        </div>
+
+        <div class="stepper" id="jobStepper">
+          <div class="step" data-step="loading"><span class="step-dot"></span>Load</div>
+          <div class="step" data-step="planning"><span class="step-dot"></span>ABC Score</div>
+          <div class="step" data-step="semantic"><span class="step-dot"></span>Semantics</div>
+          <div class="step" data-step="synthesis"><span class="step-dot"></span>Acoustic NAR</div>
+          <div class="step" data-step="decoding"><span class="step-dot"></span>48kHz VAE</div>
+        </div>
+
+        <div class="progress-block">
+          <div class="progress-meta">
+            <span id="jobDetailMetrics" class="mono muted">Starting...</span>
+            <span id="jobPct" class="mono">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="jobProgressBar" class="progress-fill" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <div id="jobErrorBanner" class="error-banner hidden"></div>
+      </div>
+    </div>
+
     <!-- VIEW 1: CREATE SONG -->
-    <main id="createView" class="workspace">
-      <!-- Left: Composer -->
+    <main id="createView" class="workspace workspace-create">
+      <!-- Composer -->
       <section class="panel composer-panel">
         <div class="panel-header">
           <div>
@@ -219,115 +295,42 @@
           </div>
         </form>
       </section>
+    </main>
 
-      <!-- Right: Setup + Live Progress + Song Library -->
-      <section class="right-column">
-        <!-- Model Download Setup Card (hidden once ready) -->
-        <div id="modelSetupCard" class="panel setup-card hidden">
-          <div class="setup-header">
-            <div>
-              <h2 id="setupCardTitle">Download YuE2-3B Weights</h2>
-              <p id="setupCardDesc" class="muted">Pre-converted Apple Silicon weights (<code>vanch007/mlx-Yue2-3B</code>, ~10.6 GB): 8-bit AR, BF16 acoustic NAR, and 48kHz Oobleck VAE.</p>
-            </div>
-            <button id="downloadModelBtn" class="btn-primary btn-compact" type="button">Download Weights</button>
+    <!-- VIEW 2: ALBUMS -->
+    <main id="albumsView" class="workspace workspace-albums hidden">
+      <section class="panel library-panel">
+        <div class="panel-header library-header">
+          <div>
+            <h1>Albums <span id="libraryCount" class="count-badge">0</span></h1>
+            <p class="muted">Grouped by album · newest on top · click an album to collapse/expand, or click Load Lyrics to open in Create</p>
           </div>
-          <div id="downloadProgressWrap" class="progress-block hidden">
-            <div class="progress-meta">
-              <span id="downloadStatusText">Preparing download...</span>
-              <span id="downloadPctText" class="mono">0%</span>
+          <div class="library-toolbar">
+            <button id="generateAllMissingBtn" class="btn-batch btn-compact hidden" type="button" title="Sequentially generate all tracks not yet generated for this platform">⚡ Generate All Missing</button>
+            <div id="platformPrefGroup" class="version-segmented" role="group" aria-label="Preferred playback version">
+              <button type="button" class="ver-seg-btn active" data-plat="auto" title="Prefer current OS version or newest">Auto</button>
+              <button type="button" class="ver-seg-btn" data-plat="mac" title="Prefer macOS (MLX) version when available">🍎 Mac</button>
+              <button type="button" class="ver-seg-btn" data-plat="win" title="Prefer Windows (CUDA) version when available">🪟 Win</button>
             </div>
-            <div class="progress-track">
-              <div id="downloadProgressBar" class="progress-fill" style="width: 0%"></div>
-            </div>
+            <input id="searchLibrary" class="search-input" type="search" placeholder="Filter albums or tracks..." />
+            <button id="toggleAllAlbumsBtn" class="btn-secondary btn-compact" type="button" title="Collapse or expand all albums">Collapse All</button>
+            <button id="refreshAlbumsBtn" class="btn-icon" type="button" title="Refresh albums">↻</button>
           </div>
-          <div id="downloadErrorText" class="error-banner hidden"></div>
         </div>
 
-        <!-- Live Generation Console -->
-        <div id="jobPanel" class="panel job-panel hidden">
-          <div class="job-header">
-            <div class="job-title-group">
-              <div id="jobEq" class="eq-bars" aria-hidden="true">
-                <span></span><span></span><span></span><span></span>
-              </div>
-              <div>
-                <div class="job-title" id="jobTitle">Generating...</div>
-                <div class="job-sub" id="jobStageLabel">Initializing pipeline...</div>
-              </div>
-            </div>
-            <div class="job-right-actions">
-              <span id="jobElapsed" class="mono muted">0.0s</span>
-              <button id="skipJobBtn" class="btn-secondary btn-compact hidden" type="button" title="Skip current track and continue batch queue">⏭ Skip</button>
-              <button id="cancelJobBtn" class="btn-danger btn-compact hidden" type="button">Cancel</button>
-            </div>
-          </div>
+        <div id="albumTabs" class="album-tabs"></div>
 
-          <div id="batchQueueBanner" class="batch-queue-banner hidden">
-            <div class="batch-banner-top">
-              <div class="batch-banner-left">
-                <span id="batchProgressPill" class="badge badge-accent mono">Batch 1 / 1</span>
-                <span id="batchAlbumLabel" class="batch-album-label muted"></span>
-              </div>
-              <span id="batchCountsLabel" class="mono muted">0 done</span>
-            </div>
-            <div id="batchUpcomingRow" class="batch-upcoming muted hidden"></div>
-          </div>
-
-          <div class="stepper" id="jobStepper">
-            <div class="step" data-step="loading"><span class="step-dot"></span>Load</div>
-            <div class="step" data-step="planning"><span class="step-dot"></span>ABC Score</div>
-            <div class="step" data-step="semantic"><span class="step-dot"></span>Semantics</div>
-            <div class="step" data-step="synthesis"><span class="step-dot"></span>Acoustic NAR</div>
-            <div class="step" data-step="decoding"><span class="step-dot"></span>48kHz VAE</div>
-          </div>
-
-          <div class="progress-block">
-            <div class="progress-meta">
-              <span id="jobDetailMetrics" class="mono muted">Starting...</span>
-              <span id="jobPct" class="mono">0%</span>
-            </div>
-            <div class="progress-track">
-              <div id="jobProgressBar" class="progress-fill" style="width: 0%"></div>
-            </div>
-          </div>
-
-          <div id="jobErrorBanner" class="error-banner hidden"></div>
-        </div>
-
-        <!-- Album Library -->
-        <div class="panel library-panel">
-          <div class="panel-header library-header">
-            <div>
-              <h2>Albums <span id="libraryCount" class="count-badge">0</span></h2>
-              <p class="muted">Grouped by album · newest on top · click an album to collapse/expand</p>
-            </div>
-            <div class="library-toolbar">
-              <button id="generateAllMissingBtn" class="btn-batch btn-compact hidden" type="button" title="Sequentially generate all tracks not yet generated for this platform">⚡ Generate All Missing</button>
-              <div id="platformPrefGroup" class="version-segmented" role="group" aria-label="Preferred playback version">
-                <button type="button" class="ver-seg-btn active" data-plat="auto" title="Prefer current OS version or newest">Auto</button>
-                <button type="button" class="ver-seg-btn" data-plat="mac" title="Prefer macOS (MLX) version when available">🍎 Mac</button>
-                <button type="button" class="ver-seg-btn" data-plat="win" title="Prefer Windows (CUDA) version when available">🪟 Win</button>
-              </div>
-              <input id="searchLibrary" class="search-input" type="search" placeholder="Filter albums or tracks..." />
-              <button id="toggleAllAlbumsBtn" class="btn-secondary btn-compact" type="button" title="Collapse or expand all albums">Collapse All</button>
-              <button id="refreshAlbumsBtn" class="btn-icon" type="button" title="Refresh albums">↻</button>
-            </div>
-          </div>
-
-          <div id="albumTabs" class="album-tabs"></div>
-
-          <div id="songList" class="song-list">
-            <div class="empty-state">
-              <div class="empty-icon">♫</div>
-              <div class="empty-title">No albums found</div>
-              <p class="muted">Add album folders with audio tracks into <code>albums/</code>.</p>
-            </div>
+        <div id="songList" class="song-list albums-song-list">
+          <div class="empty-state">
+            <div class="empty-icon">♫</div>
+            <div class="empty-title">No albums found</div>
+            <p class="muted">Add album folders with audio tracks or <code>.txt</code> prompts into <code>albums/</code>.</p>
           </div>
         </div>
       </section>
     </main>
 
-    <!-- VIEW 2: ANALYZE & COVER AUDIO -->
+    <!-- VIEW 3: ANALYZE & COVER AUDIO -->
     <main id="analyzeView" class="workspace hidden">
       <!-- Left: Upload & Run SheetSage2 + MERT-v2 Analysis -->
       <section class="panel">
@@ -594,6 +597,6 @@
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/app.js?v=20261128d"></script>
+  <script src="/static/app.js?v=20261128f"></script>
 </body>
 </html>
