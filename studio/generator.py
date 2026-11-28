@@ -314,6 +314,34 @@ def _make_studio_pipeline(on_stage_event: Callable[[dict], None]):
 
 
 _CUDA_GRAPH_PATCHED = False
+_YUE2_UTF8_PATCHED = False
+
+
+def _ensure_yue2_utf8_io() -> None:
+    """Ensure upstream yue2/lyra write_json always uses UTF-8 on Windows even if launched without -X utf8."""
+    global _YUE2_UTF8_PATCHED
+    if _YUE2_UTF8_PATCHED:
+        return
+
+    def _utf8_write_json(path, value) -> None:
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(target.name + f".{os.getpid()}.tmp")
+        temporary.write_text(
+            json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(temporary, target)
+
+    for mod_name in ("yue2.storage", "yue2.pipeline", "lyra.storage", "lyra.pipeline"):
+        try:
+            mod = __import__(mod_name, fromlist=["write_json"])
+            if hasattr(mod, "write_json"):
+                setattr(mod, "write_json", _utf8_write_json)
+        except Exception:
+            pass
+
+    _YUE2_UTF8_PATCHED = True
 
 
 def _ensure_cuda_graph_attention_backend() -> None:
@@ -937,6 +965,8 @@ class GenerationManager:
         try:
             from yue2.protocol import GenerationConfig, Sampling
             from yue2.storage import identity
+
+            _ensure_yue2_utf8_io()
 
             style = params.style.strip()
             lyrics = params.lyrics.strip()

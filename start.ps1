@@ -33,6 +33,8 @@ $env:PIP_CACHE_DIR = Join-Path $CacheDir "pip"
 $env:XDG_CACHE_HOME = Join-Path $CacheDir "xdg"
 $env:TMP = $TmpDir
 $env:TEMP = $TmpDir
+$env:PYTHONUTF8 = "1"
+$env:PYTHONIOENCODING = "utf-8"
 
 if ($LocalOnly) {
     $env:STUDIO_HOST = "127.0.0.1"
@@ -78,4 +80,4 @@ Write-Host "  Models dir : $env:STUDIO_MODELS_DIR" -ForegroundColor DarkGray
 Write-Host "  HF cache   : $env:HF_HOME" -ForegroundColor DarkGray
 Write-Host "  Temp/cache : $env:STUDIO_CACHE_DIR" -ForegroundColor DarkGray
 
-& $PythonExe -m studio.server
+& $PythonExe -X utf8 -m studio.server

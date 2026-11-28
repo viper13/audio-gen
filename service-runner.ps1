@@ -35,6 +35,8 @@ $env:XDG_CACHE_HOME = Join-Path $CacheDir "xdg"
 $env:TMP = $TmpDir
 $env:TEMP = $TmpDir
 $env:PYTHONUNBUFFERED = "1"
+$env:PYTHONUTF8 = "1"
+$env:PYTHONIOENCODING = "utf-8"
 
 if ($LocalOnly) {
     $env:STUDIO_HOST = "127.0.0.1"
@@ -68,7 +70,7 @@ $stamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
 Add-Content -Path $StdOutLog -Value "[$stamp] Starting YuE2 Studio (Windows) service at http://$($env:STUDIO_HOST):$($env:STUDIO_PORT)"
 
 $proc = Start-Process -FilePath $PythonExe `
-    -ArgumentList "-u", "-m", "studio.server" `
+    -ArgumentList "-X", "utf8", "-u", "-m", "studio.server" `
     -WorkingDirectory $RootDir `
     -WindowStyle Hidden `
     -RedirectStandardOutput $StdOutLog `

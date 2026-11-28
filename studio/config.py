@@ -7,8 +7,16 @@ import platform
 import sys
 import psutil
 
-# Must be set before mlx.core is ever imported.
+# Must be set before mlx.core is ever imported, and ensure UTF-8 text I/O on Windows.
 os.environ.setdefault("MLX_ENABLE_TF32", "0")
+os.environ.setdefault("PYTHONUTF8", "1")
+os.environ.setdefault("PYTHONIOENCODING", "utf-8")
+for _std_stream in (sys.stdout, sys.stderr):
+    if hasattr(_std_stream, "reconfigure"):
+        try:
+            _std_stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 ENGINE_DIR = ROOT_DIR / "engine"
