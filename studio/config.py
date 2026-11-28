@@ -77,6 +77,9 @@ PLATFORM_LABELS: dict[str, str] = {
     "linux": "Linux",
 }
 
+# Distinct default web server ports so macOS (8766) and Windows (8765) instances never collide on the same LAN/host.
+DEFAULT_STUDIO_PORT = 8766 if platform.system() == "Darwin" else 8765
+
 # Hugging Face repositories
 HF_PRECONVERTED_REPO = "vanch007/mlx-Yue2-3B"
 HF_TORCH_MODEL_REPO = "m-a-p/YuE2-3B"

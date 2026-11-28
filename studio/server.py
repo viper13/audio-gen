@@ -35,6 +35,7 @@ from .config import (
     ALBUMS_DIR,
     BACKEND,
     DEFAULT_MODEL_DIR,
+    DEFAULT_STUDIO_PORT,
     DEFAULT_VAE_DIR,
     OUTPUTS_DIR,
     PLATFORM_LABELS,
@@ -541,7 +542,7 @@ def main() -> None:
     import uvicorn
 
     host = os.environ.get("STUDIO_HOST", "127.0.0.1")
-    port = int(os.environ.get("STUDIO_PORT", "8765"))
+    port = int(os.environ.get("STUDIO_PORT", str(DEFAULT_STUDIO_PORT)))
     uvicorn.run("studio.server:app", host=host, port=port, reload=False, log_level="info")
 
 

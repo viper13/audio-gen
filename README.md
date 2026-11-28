@@ -23,13 +23,42 @@ Local, Suno-style AI full-song generation studio powered by **YuE2-3B** (HKUST /
 
 ## Quick Start
 
-### 1. Launch the Web Studio
+### Default Ports (macOS vs Windows)
+
+| Platform | Default Port | Foreground Launcher | Auto-Startup LAN Service |
+| :--- | :--- | :--- | :--- |
+| **macOS (Apple Silicon / MLX)** | **`8766`** | `./start.sh` (`--lan` for LAN) | `./install-service.sh` / `./uninstall-service.sh` |
+| **Windows (NVIDIA CUDA)** | **`8765`** | `.\start.ps1` (`-Lan` for LAN) | `.\install-service.ps1` / `.\uninstall-service.ps1` |
+
+### 1. Run as a Background LAN System Service (Recommended)
+
+Both service installers bind to `0.0.0.0` (accessible across your local network) and auto-start at login:
+
+**macOS (LaunchAgent — port `8766`):**
+```bash
+./install-service.sh          # LAN service on 0.0.0.0:8766
+./uninstall-service.sh        # Stop & remove LaunchAgent
+```
+*(Pass `--local` for localhost-only or `--port <N>` to override the port.)*
+
+**Windows (Task Scheduler — port `8765`):**
+```powershell
+.\install-service.ps1         # LAN service on 0.0.0.0:8765 (run as Admin to auto-add Firewall rule)
+.\uninstall-service.ps1       # Stop & remove scheduled task
+```
+*(Pass `-LocalOnly` for localhost-only or `-Port <N>` to override the port.)*
+
+### 2. Or Launch Manually in the Foreground
 
 ```bash
-./start.sh
+# macOS (port 8766)
+./start.sh --lan
+
+# Windows (port 8765)
+.\start.ps1 -Lan
 ```
 
-Open **http://127.0.0.1:8765** in your browser.
+Open **http://127.0.0.1:8766** (macOS) or **http://127.0.0.1:8765** (Windows), or use the printed LAN IP / `.local` URL from another device on the same network.
 
 ### 2. Download Model Weights (~10.6 GB, one-time)
 

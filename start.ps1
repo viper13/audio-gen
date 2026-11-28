@@ -1,5 +1,6 @@
 param(
     [switch]$Lan,
+    [switch]$LocalOnly,
     [string]$HostAddr = "",
     [int]$Port = 8765
 )
@@ -33,7 +34,9 @@ $env:XDG_CACHE_HOME = Join-Path $CacheDir "xdg"
 $env:TMP = $TmpDir
 $env:TEMP = $TmpDir
 
-if ($Lan) {
+if ($LocalOnly) {
+    $env:STUDIO_HOST = "127.0.0.1"
+} elseif ($Lan) {
     $env:STUDIO_HOST = "0.0.0.0"
 } elseif ($HostAddr) {
     $env:STUDIO_HOST = $HostAddr
@@ -41,7 +44,7 @@ if ($Lan) {
     $env:STUDIO_HOST = "127.0.0.1"
 }
 
-if (-not $env:STUDIO_PORT) {
+if ($PSBoundParameters.ContainsKey("Port") -or (-not $env:STUDIO_PORT)) {
     $env:STUDIO_PORT = "$Port"
 }
 
@@ -51,7 +54,26 @@ if (-not (Test-Path $PythonExe)) {
     exit 1
 }
 
-Write-Host "Starting YuE2 Studio (CUDA) at http://$($env:STUDIO_HOST):$($env:STUDIO_PORT)" -ForegroundColor Cyan
+if ($env:STUDIO_HOST -eq "0.0.0.0") {
+    Write-Host "Starting YuE2 Studio (Windows CUDA) on LAN:" -ForegroundColor Cyan
+    Write-Host "  Local    : http://127.0.0.1:$($env:STUDIO_PORT)" -ForegroundColor Cyan
+    try {
+        Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+            Where-Object {
+                $_.IPAddress -notlike "127.*" -and
+                $_.IPAddress -notlike "169.254.*" -and
+                $_.InterfaceAlias -notlike "*Loopback*" -and
+                $_.InterfaceAlias -notlike "*vEthernet*"
+            } |
+            Select-Object -ExpandProperty IPAddress -Unique |
+            ForEach-Object { Write-Host "  LAN IP   : http://${_}:$($env:STUDIO_PORT)" -ForegroundColor Cyan }
+    } catch {}
+    if ($env:COMPUTERNAME) {
+        Write-Host "  Hostname : http://$($env:COMPUTERNAME.ToLower()).local:$($env:STUDIO_PORT)" -ForegroundColor Cyan
+    }
+} else {
+    Write-Host "Starting YuE2 Studio (Windows CUDA) at http://$($env:STUDIO_HOST):$($env:STUDIO_PORT)" -ForegroundColor Cyan
+}
 Write-Host "  Models dir : $env:STUDIO_MODELS_DIR" -ForegroundColor DarkGray
 Write-Host "  HF cache   : $env:HF_HOME" -ForegroundColor DarkGray
 Write-Host "  Temp/cache : $env:STUDIO_CACHE_DIR" -ForegroundColor DarkGray

@@ -26,6 +26,14 @@ Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyC
     Where-Object { $_.CommandLine -like "*studio.server*" } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
+# Remove firewall rules if running elevated and not doing a quiet reinstall
 if (-not $Quiet) {
+    $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator
+    )
+    if ($isAdmin) {
+        Get-NetFirewallRule -DisplayName "YuE2 Studio (TCP *)" -ErrorAction SilentlyContinue |
+            Remove-NetFirewallRule -ErrorAction SilentlyContinue
+    }
     Write-Host "Stopped and removed automatic startup service '$TaskName'." -ForegroundColor Yellow
 }

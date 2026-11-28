@@ -1,5 +1,6 @@
 param(
     [switch]$Lan,
+    [switch]$LocalOnly,
     [string]$HostAddr = "",
     [int]$Port = 8765
 )
@@ -8,7 +9,7 @@ $ErrorActionPreference = "Stop"
 $RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $RootDir
 
-# Keep all model weights, caches, logs, and temporary files strictly on D:
+# Keep all model weights, caches, logs, and temporary files strictly on the workspace drive
 $ModelsDir = Join-Path $RootDir "models"
 $CacheDir = Join-Path $RootDir ".cache"
 $HfCacheDir = Join-Path $ModelsDir "hf-cache"
@@ -35,15 +36,15 @@ $env:TMP = $TmpDir
 $env:TEMP = $TmpDir
 $env:PYTHONUNBUFFERED = "1"
 
-if ($Lan) {
-    $env:STUDIO_HOST = "0.0.0.0"
+if ($LocalOnly) {
+    $env:STUDIO_HOST = "127.0.0.1"
 } elseif ($HostAddr) {
     $env:STUDIO_HOST = $HostAddr
-} elseif (-not $env:STUDIO_HOST) {
-    $env:STUDIO_HOST = "127.0.0.1"
+} elseif ($Lan -or (-not $env:STUDIO_HOST)) {
+    $env:STUDIO_HOST = "0.0.0.0"
 }
 
-if (-not $env:STUDIO_PORT) {
+if ($PSBoundParameters.ContainsKey("Port") -or (-not $env:STUDIO_PORT)) {
     $env:STUDIO_PORT = "$Port"
 }
 
@@ -64,7 +65,7 @@ foreach ($logPath in @($StdOutLog, $StdErrLog)) {
 }
 
 $stamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-Add-Content -Path $StdOutLog -Value "[$stamp] Starting YuE2 Studio service at http://$($env:STUDIO_HOST):$($env:STUDIO_PORT)"
+Add-Content -Path $StdOutLog -Value "[$stamp] Starting YuE2 Studio (Windows) service at http://$($env:STUDIO_HOST):$($env:STUDIO_PORT)"
 
 $proc = Start-Process -FilePath $PythonExe `
     -ArgumentList "-u", "-m", "studio.server" `
