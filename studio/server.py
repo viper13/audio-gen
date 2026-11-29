@@ -19,8 +19,12 @@ from pydantic import BaseModel, Field
 from .albums import (
     build_counterpart_generation_payload,
     collect_missing_album_jobs,
+    delete_album_track,
+    delete_entire_album,
     get_album_track_detail,
     list_albums,
+    move_entire_album,
+    move_track_to_album,
     resolve_album_track_path,
     update_album_review,
     update_track_review,
@@ -125,6 +129,10 @@ class BatchGenerateMissingRequest(BaseModel):
 class ReviewUpdateRequest(BaseModel):
     state: str | None = Field(default=None, max_length=40)
     notes: str | None = Field(default=None, max_length=4000)
+
+
+class MoveTargetRequest(BaseModel):
+    target_album: Literal["final", "good"]
 
 
 broker = EventBroker()
@@ -391,6 +399,65 @@ async def api_update_track_review(album_id: str, review_key: str, req: ReviewUpd
         raise HTTPException(status_code=404, detail="Album or track key not found")
     broker.publish("albums_updated", updated)
     return updated
+
+
+def _guard_active_generation_target(album_id: str, track_key: str | None = None) -> None:
+    if not gen_manager.is_running():
+        return
+    snap = gen_manager.snapshot()
+    active_alb = (snap.get("params") or {}).get("album_id")
+    active_stem = (snap.get("params") or {}).get("track_stem")
+    if active_alb == album_id and (track_key is None or active_stem == track_key):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot move or delete '{album_id}' while a track in it is actively generating.",
+        )
+
+
+@app.post("/api/albums/{album_id}/move")
+async def api_move_album(album_id: str, req: MoveTargetRequest) -> dict:
+    _guard_active_generation_target(album_id)
+    try:
+        res = move_entire_album(album_id, req.target_album, albums_dir=ALBUMS_DIR)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if res is None:
+        raise HTTPException(status_code=404, detail="Album not found")
+    broker.publish("albums_updated", res)
+    return res
+
+
+@app.delete("/api/albums/{album_id}")
+async def api_delete_album(album_id: str) -> dict:
+    _guard_active_generation_target(album_id)
+    res = delete_entire_album(album_id, albums_dir=ALBUMS_DIR)
+    if res is None:
+        raise HTTPException(status_code=404, detail="Album not found")
+    broker.publish("albums_updated", res)
+    return res
+
+
+@app.post("/api/albums/{album_id}/tracks/{track_key}/move")
+async def api_move_album_track(album_id: str, track_key: str, req: MoveTargetRequest) -> dict:
+    _guard_active_generation_target(album_id, track_key)
+    try:
+        res = move_track_to_album(album_id, track_key, req.target_album, albums_dir=ALBUMS_DIR)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if res is None:
+        raise HTTPException(status_code=404, detail="Album or track not found")
+    broker.publish("albums_updated", res)
+    return res
+
+
+@app.delete("/api/albums/{album_id}/tracks/{track_key}")
+async def api_delete_album_track(album_id: str, track_key: str) -> dict:
+    _guard_active_generation_target(album_id, track_key)
+    res = delete_album_track(album_id, track_key, albums_dir=ALBUMS_DIR)
+    if res is None:
+        raise HTTPException(status_code=404, detail="Album or track not found")
+    broker.publish("albums_updated", res)
+    return res
 
 
 @app.get("/api/albums/{album_id}/tracks/{track_id}/audio")

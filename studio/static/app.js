@@ -268,6 +268,109 @@
     }
   }
 
+  function clearPlayerIfMatching(albumId, reviewKey = null) {
+    if (!state.currentTrack || state.currentTrack.album_id !== albumId) return;
+    if (reviewKey) {
+      const raw = state.currentTrack.rawTrack || {};
+      const curKey = raw.review_key || raw.txt_stem || raw.track_id;
+      if (curKey !== reviewKey) return;
+    }
+    audioEl.pause();
+    audioEl.removeAttribute("src");
+    state.currentTrack = null;
+    state.playQueue = [];
+    state.playQueueIndex = -1;
+    $("playerBar").classList.add("hidden");
+  }
+
+  async function moveSongToTarget(albumId, reviewKey, targetAlbum, trackTitle = "") {
+    if (!albumId || !reviewKey || albumId === targetAlbum) return;
+    try {
+      clearPlayerIfMatching(albumId, reviewKey);
+      const res = await api(
+        `/api/albums/${encodeURIComponent(albumId)}/tracks/${encodeURIComponent(reviewKey)}/move`,
+        {
+          method: "POST",
+          body: JSON.stringify({ target_album: targetAlbum }),
+        }
+      );
+      $("detailModal").classList.add("hidden");
+      await refreshAlbums();
+      toast(`Moved "${trackTitle || res.title || reviewKey}" → albums/${targetAlbum}`, "ok");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  async function removeSongFromAlbum(albumId, reviewKey, trackTitle = "") {
+    if (!albumId || !reviewKey) return;
+    const label = trackTitle || reviewKey;
+    if (!confirm(`Remove song "${label}" and its files from albums/${albumId}?`)) return;
+    try {
+      clearPlayerIfMatching(albumId, reviewKey);
+      await api(`/api/albums/${encodeURIComponent(albumId)}/tracks/${encodeURIComponent(reviewKey)}`, {
+        method: "DELETE",
+      });
+      $("detailModal").classList.add("hidden");
+      await refreshAlbums();
+      toast(`Removed "${label}" from albums/${albumId}`, "info");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  async function moveAlbumToTarget(album, targetAlbum) {
+    if (!album || !album.id || album.id === targetAlbum) return;
+    const count = album.track_count || (album.tracks ? album.tracks.length : 0);
+    if (
+      !confirm(
+        `Move all ${count} track(s) from "${album.title}" (albums/${album.id}) into albums/${targetAlbum}?`
+      )
+    ) {
+      return;
+    }
+    try {
+      clearPlayerIfMatching(album.id);
+      const res = await api(`/api/albums/${encodeURIComponent(album.id)}/move`, {
+        method: "POST",
+        body: JSON.stringify({ target_album: targetAlbum }),
+      });
+      if (state.selectedAlbumId === album.id) {
+        state.selectedAlbumId = targetAlbum;
+      }
+      await refreshAlbums();
+      toast(
+        `Moved ${res.moved_track_count} track(s) from "${album.title}" → albums/${targetAlbum}`,
+        "ok"
+      );
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  async function removeEntireAlbum(album) {
+    if (!album || !album.id) return;
+    const count = album.track_count || (album.tracks ? album.tracks.length : 0);
+    if (
+      !confirm(
+        `Delete album "${album.title}" (albums/${album.id}) and all ${count} track(s) permanently?`
+      )
+    ) {
+      return;
+    }
+    try {
+      clearPlayerIfMatching(album.id);
+      await api(`/api/albums/${encodeURIComponent(album.id)}`, { method: "DELETE" });
+      if (state.selectedAlbumId === album.id) {
+        state.selectedAlbumId = "all";
+      }
+      await refreshAlbums();
+      toast(`Removed album "${album.title}" (albums/${album.id})`, "info");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
   function getCounterpartAction(track) {
     if (!track || track.has_audio === false) return null;
     const versions = track.versions || {};
@@ -1469,7 +1572,45 @@
         }
       });
 
-      headerActions.append(albStateSelect, albNoteBtn, collapseBtn);
+      headerActions.append(albStateSelect, albNoteBtn);
+
+      if (album.id !== "final") {
+        const albToFinalBtn = document.createElement("button");
+        albToFinalBtn.type = "button";
+        albToFinalBtn.className = "btn-move btn-move-final";
+        albToFinalBtn.textContent = "→ Final";
+        albToFinalBtn.title = `Move all tracks from "${album.title}" into albums/final`;
+        albToFinalBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          moveAlbumToTarget(album, "final");
+        });
+        headerActions.appendChild(albToFinalBtn);
+      }
+
+      if (album.id !== "good") {
+        const albToGoodBtn = document.createElement("button");
+        albToGoodBtn.type = "button";
+        albToGoodBtn.className = "btn-move btn-move-good";
+        albToGoodBtn.textContent = "→ Good";
+        albToGoodBtn.title = `Move all tracks from "${album.title}" into albums/good`;
+        albToGoodBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          moveAlbumToTarget(album, "good");
+        });
+        headerActions.appendChild(albToGoodBtn);
+      }
+
+      const albDeleteBtn = document.createElement("button");
+      albDeleteBtn.type = "button";
+      albDeleteBtn.className = "btn-icon btn-delete-icon";
+      albDeleteBtn.textContent = "🗑";
+      albDeleteBtn.title = `Remove album "${album.title}" (albums/${album.id})`;
+      albDeleteBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        removeEntireAlbum(album);
+      });
+
+      headerActions.append(albDeleteBtn, collapseBtn);
 
       if (albumMissingCount > 0) {
         const genAlbBtn = document.createElement("button");
@@ -1769,6 +1910,39 @@
           inspectBtn.textContent = "☰";
           inspectBtn.addEventListener("click", () => openAlbumTrackModal(track, activeVer ? activeVer.key : null));
 
+          const moveBtns = [];
+          if (track.album_id !== "final") {
+            const toFinalBtn = document.createElement("button");
+            toFinalBtn.type = "button";
+            toFinalBtn.className = "btn-move btn-move-final";
+            toFinalBtn.textContent = "→ Final";
+            toFinalBtn.title = `Move "${track.title}" into albums/final`;
+            toFinalBtn.addEventListener("click", () =>
+              moveSongToTarget(track.album_id, reviewKey, "final", track.title)
+            );
+            moveBtns.push(toFinalBtn);
+          }
+          if (track.album_id !== "good") {
+            const toGoodBtn = document.createElement("button");
+            toGoodBtn.type = "button";
+            toGoodBtn.className = "btn-move btn-move-good";
+            toGoodBtn.textContent = "→ Good";
+            toGoodBtn.title = `Move "${track.title}" into albums/good`;
+            toGoodBtn.addEventListener("click", () =>
+              moveSongToTarget(track.album_id, reviewKey, "good", track.title)
+            );
+            moveBtns.push(toGoodBtn);
+          }
+
+          const trDeleteBtn = document.createElement("button");
+          trDeleteBtn.type = "button";
+          trDeleteBtn.className = "btn-icon btn-delete-icon";
+          trDeleteBtn.textContent = "🗑";
+          trDeleteBtn.title = `Remove "${track.title}" from albums/${track.album_id}`;
+          trDeleteBtn.addEventListener("click", () =>
+            removeSongFromAlbum(track.album_id, reviewKey, track.title)
+          );
+
           const loadLabel = track.instrumental ? "✦ Load Prompt" : "✦ Load Lyrics";
           if (hasAudio) {
             const loadBtn = document.createElement("button");
@@ -1784,7 +1958,7 @@
             dlLink.download = `${track.album_id}-${activeVer.track_id}`;
             dlLink.title = `Download ${activeVer.label} (${activeVer.format})`;
             dlLink.textContent = "↓";
-            actions.append(trStateSelect, trNoteBtn, loadBtn, inspectBtn, dlLink);
+            actions.append(trStateSelect, trNoteBtn, ...moveBtns, loadBtn, inspectBtn, dlLink, trDeleteBtn);
           } else {
             const loadBtn = document.createElement("button");
             loadBtn.type = "button";
@@ -1792,7 +1966,7 @@
             loadBtn.title = `Load lyrics & style into Create tab (generates _${getHostPlatformTag()})`;
             loadBtn.textContent = loadLabel;
             loadBtn.addEventListener("click", () => loadAlbumTrackIntoStudio(track, false));
-            actions.append(trStateSelect, trNoteBtn, loadBtn, inspectBtn);
+            actions.append(trStateSelect, trNoteBtn, ...moveBtns, loadBtn, inspectBtn, trDeleteBtn);
           }
 
           card.append(playBtn, info, actions);
@@ -2303,6 +2477,12 @@
         modalStateSel.className = `state-select ${getReviewStateMeta(curState).cls}`;
         modalNotesIn.value = detail.review_notes || "";
       }
+      if ($("modalMoveFinalBtn")) {
+        $("modalMoveFinalBtn").classList.toggle("hidden", detail.album_id === "final");
+      }
+      if ($("modalMoveGoodBtn")) {
+        $("modalMoveGoodBtn").classList.toggle("hidden", detail.album_id === "good");
+      }
       $("detailModal").classList.remove("hidden");
     } catch (err) {
       toast(err.message, "error");
@@ -2807,6 +2987,30 @@
     $("detailModal").classList.add("hidden");
     loadAlbumTrackIntoStudio(s, false);
   });
+  if ($("modalMoveFinalBtn")) {
+    $("modalMoveFinalBtn").addEventListener("click", () => {
+      if (!state.modalSong) return;
+      const s = state.modalSong;
+      const rKey = s.review_key || s.txt_stem || s.track_id;
+      moveSongToTarget(s.album_id, rKey, "final", s.title);
+    });
+  }
+  if ($("modalMoveGoodBtn")) {
+    $("modalMoveGoodBtn").addEventListener("click", () => {
+      if (!state.modalSong) return;
+      const s = state.modalSong;
+      const rKey = s.review_key || s.txt_stem || s.track_id;
+      moveSongToTarget(s.album_id, rKey, "good", s.title);
+    });
+  }
+  if ($("modalDeleteTrackBtn")) {
+    $("modalDeleteTrackBtn").addEventListener("click", () => {
+      if (!state.modalSong) return;
+      const s = state.modalSong;
+      const rKey = s.review_key || s.txt_stem || s.track_id;
+      removeSongFromAlbum(s.album_id, rKey, s.title);
+    });
+  }
   if ($("modalStateSelect")) {
     $("modalStateSelect").addEventListener("change", async (e) => {
       if (!state.modalSong) return;

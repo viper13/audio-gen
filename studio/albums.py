@@ -6,6 +6,7 @@ import json
 import mimetypes
 from pathlib import Path
 import re
+import shutil
 from typing import Any
 
 from .config import ALBUMS_DIR, PLATFORM_TAG
@@ -1222,3 +1223,326 @@ def collect_missing_album_jobs(
                 )
 
     return jobs
+
+
+CURATED_ALBUM_DEFAULTS: dict[str, tuple[str, str]] = {
+    "final": ("Final", "Фінальні відібрані версії треків."),
+    "good": ("Good", "Підбірка вдалих треків та цікавих експериментів для збереження й подальшої модифікації."),
+}
+
+
+def _ensure_curated_album_dir(target_album: str, albums_dir: Path = ALBUMS_DIR) -> Path:
+    if target_album not in CURATED_ALBUM_DEFAULTS:
+        raise ValueError(f"Target album must be 'final' or 'good', got {target_album!r}")
+    base = albums_dir.resolve()
+    target_dir = (base / target_album).resolve()
+    if target_dir.parent != base:
+        raise ValueError("Invalid target album path")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    readme = target_dir / "README.md"
+    if not readme.is_file():
+        title, concept = CURATED_ALBUM_DEFAULTS[target_album]
+        readme.write_text(
+            f"# {title}\n\n**Artist:** SVITLO  \n**Folder:** `albums/{target_album}`  \n**Album Concept:** {concept}\n",
+            encoding="utf-8",
+        )
+    return target_dir
+
+
+def _stem_occupied_in_dir(target_dir: Path, candidate_stem: str) -> bool:
+    low = candidate_stem.lower()
+    for child in target_dir.iterdir():
+        if not child.is_file() or child.name.startswith(".") or child.name == REVIEW_FILENAME:
+            continue
+        c_stem = child.stem.lower()
+        c_base, _ = _split_platform_suffix(c_stem)
+        if c_stem == low or c_base == low:
+            return True
+    return False
+
+
+def _pick_available_dest_stem(target_dir: Path, desired_stem: str, source_album_id: str) -> str:
+    if not _stem_occupied_in_dir(target_dir, desired_stem):
+        return desired_stem
+    alb_slug = re.sub(r"[^A-Za-z0-9]+", "_", source_album_id).strip("_").lower()[:24]
+    if alb_slug:
+        with_alb = f"{desired_stem}_{alb_slug}"
+        if not _stem_occupied_in_dir(target_dir, with_alb):
+            return with_alb
+    idx = 2
+    while True:
+        cand = f"{desired_stem}_{idx}"
+        if not _stem_occupied_in_dir(target_dir, cand):
+            return cand
+        idx += 1
+
+
+def _find_track_in_scanned(album_data: dict[str, Any], track_key: str) -> dict[str, Any] | None:
+    clean = (track_key or "").strip()
+    if not clean:
+        return None
+    for t in album_data.get("tracks") or []:
+        if t.get("review_key") == clean or t.get("track_id") == clean or t.get("txt_stem") == clean:
+            return t
+        for ver in (t.get("versions") or {}).values():
+            if ver.get("track_id") == clean:
+                return t
+    return None
+
+
+def _plan_track_file_ops(
+    source_dir: Path,
+    track: dict[str, Any],
+    all_tracks: list[dict[str, Any]],
+    dest_stem: str,
+) -> list[tuple[Path, str, bool]]:
+    """Return list of (src_path, dest_filename, should_move_not_copy) for all files belonging to `track`."""
+    src_review_key = track.get("review_key") or track.get("txt_stem") or Path(track["track_id"]).stem
+    txt_stem = track.get("txt_stem")
+    shared_txt = bool(
+        txt_stem
+        and any(t.get("id") != track.get("id") and t.get("txt_stem") == txt_stem for t in all_tracks)
+    )
+
+    ops: list[tuple[Path, str, bool]] = []
+    seen_src: set[Path] = set()
+    used_dest_names: set[str] = set()
+
+    def _add(src_path: Path, dest_name: str, move_flag: bool) -> None:
+        if not src_path.is_file() or src_path in seen_src or dest_name in used_dest_names:
+            return
+        seen_src.add(src_path)
+        used_dest_names.add(dest_name)
+        ops.append((src_path, dest_name, move_flag))
+
+    versions = track.get("versions") or {}
+    for vkey, ver in versions.items():
+        audio_name = ver.get("track_id")
+        if not audio_name:
+            continue
+        audio_path = source_dir / audio_name
+        ext = audio_path.suffix.lower()
+        dest_ver_stem = f"{dest_stem}_{vkey}" if vkey in {"mac", "win", "linux"} else dest_stem
+        _add(audio_path, f"{dest_ver_stem}{ext}", True)
+        _add(source_dir / f"{audio_path.stem}.abc", f"{dest_ver_stem}.abc", True)
+        _add(source_dir / f"{audio_path.stem}.json", f"{dest_ver_stem}.json", True)
+
+    _add(source_dir / f"{src_review_key}.abc", f"{dest_stem}.abc", not shared_txt)
+    _add(source_dir / f"{src_review_key}.json", f"{dest_stem}.json", not shared_txt)
+
+    if txt_stem:
+        _add(source_dir / f"{txt_stem}.txt", f"{dest_stem}.txt", not shared_txt)
+        if txt_stem != src_review_key:
+            _add(source_dir / f"{txt_stem}.abc", f"{dest_stem}.abc", False)
+
+    return ops
+
+
+def move_track_to_album(
+    source_album_id: str,
+    track_key: str,
+    target_album_id: str,
+    albums_dir: Path = ALBUMS_DIR,
+) -> dict[str, Any] | None:
+    """Move a single song (all platform renders, .abc, .json, .txt, and review notes/state) into 'final' or 'good'."""
+    target_clean = (target_album_id or "").strip().lower()
+    if target_clean not in CURATED_ALBUM_DEFAULTS:
+        raise ValueError("Target album must be 'final' or 'good'.")
+    if not _is_safe_segment(source_album_id):
+        return None
+    if source_album_id == target_clean:
+        raise ValueError(f"Track is already in albums/{target_clean}.")
+
+    base = albums_dir.resolve()
+    source_dir = (base / source_album_id).resolve()
+    if source_dir.parent != base or not source_dir.is_dir():
+        return None
+
+    album_data = _scan_album_dir(source_dir, include_full_detail=False)
+    if album_data is None:
+        return None
+    matched = _find_track_in_scanned(album_data, track_key)
+    if matched is None:
+        return None
+
+    target_dir = _ensure_curated_album_dir(target_clean, base)
+    src_stem = matched.get("review_key") or matched.get("txt_stem") or _split_platform_suffix(Path(matched["track_id"]).stem)[0]
+    dest_stem = _pick_available_dest_stem(target_dir, src_stem, source_album_id)
+
+    ops = _plan_track_file_ops(source_dir, matched, album_data["tracks"], dest_stem)
+    if not ops:
+        return None
+
+    moved_files: list[str] = []
+    for src_path, dest_name, should_move in ops:
+        dest_path = target_dir / dest_name
+        _AUDIO_INFO_CACHE.pop(str(src_path), None)
+        if should_move:
+            shutil.move(str(src_path), str(dest_path))
+        else:
+            shutil.copy2(str(src_path), str(dest_path))
+        moved_files.append(dest_name)
+
+    # Carry over song review state & notes from source album_review.json -> target album_review.json
+    src_rev = _read_album_review(source_dir)
+    src_tracks_map = dict(src_rev.get("tracks") or {})
+    carried = src_tracks_map.pop(src_stem, None)
+    if carried is not None:
+        src_rev["tracks"] = src_tracks_map
+        src_rev["updated_at"] = datetime.now(timezone.utc).isoformat()
+        _write_album_review(source_dir, src_rev)
+
+        dst_rev = _read_album_review(target_dir)
+        dst_tracks_map = dict(dst_rev.get("tracks") or {})
+        dst_tracks_map[dest_stem] = carried
+        dst_rev["tracks"] = dst_tracks_map
+        dst_rev["updated_at"] = datetime.now(timezone.utc).isoformat()
+        _write_album_review(target_dir, dst_rev)
+
+    source_removed = False
+    if source_album_id not in CURATED_ALBUM_DEFAULTS and _scan_album_dir(source_dir, include_full_detail=False) is None:
+        shutil.rmtree(source_dir, ignore_errors=True)
+        source_removed = True
+
+    return {
+        "action": "moved_track",
+        "source_album_id": source_album_id,
+        "target_album_id": target_clean,
+        "source_stem": src_stem,
+        "dest_stem": dest_stem,
+        "title": matched.get("title") or src_stem,
+        "moved_files": moved_files,
+        "source_album_removed": source_removed,
+    }
+
+
+def move_entire_album(
+    source_album_id: str,
+    target_album_id: str,
+    albums_dir: Path = ALBUMS_DIR,
+) -> dict[str, Any] | None:
+    """Move all tracks from `source_album_id` into 'final' or 'good' and remove the emptied source album."""
+    target_clean = (target_album_id or "").strip().lower()
+    if target_clean not in CURATED_ALBUM_DEFAULTS:
+        raise ValueError("Target album must be 'final' or 'good'.")
+    if not _is_safe_segment(source_album_id):
+        return None
+    if source_album_id == target_clean:
+        raise ValueError(f"Album is already albums/{target_clean}.")
+
+    base = albums_dir.resolve()
+    source_dir = (base / source_album_id).resolve()
+    if source_dir.parent != base or not source_dir.is_dir():
+        return None
+
+    album_data = _scan_album_dir(source_dir, include_full_detail=False)
+    if album_data is None:
+        return None
+
+    track_keys = [
+        t.get("review_key") or t.get("track_id")
+        for t in (album_data.get("tracks") or [])
+        if t.get("review_key") or t.get("track_id")
+    ]
+    moved_tracks: list[dict[str, Any]] = []
+    for tkey in track_keys:
+        if not source_dir.is_dir():
+            break
+        res = move_track_to_album(source_album_id, str(tkey), target_clean, albums_dir=base)
+        if res is not None:
+            moved_tracks.append(res)
+
+    source_removed = False
+    if source_album_id not in CURATED_ALBUM_DEFAULTS and source_dir.is_dir():
+        if _scan_album_dir(source_dir, include_full_detail=False) is None:
+            shutil.rmtree(source_dir, ignore_errors=True)
+            source_removed = True
+
+    return {
+        "action": "moved_album",
+        "source_album_id": source_album_id,
+        "source_album_title": album_data.get("title") or source_album_id,
+        "target_album_id": target_clean,
+        "moved_track_count": len(moved_tracks),
+        "source_album_removed": source_removed,
+    }
+
+
+def delete_album_track(
+    album_id: str,
+    track_key: str,
+    albums_dir: Path = ALBUMS_DIR,
+) -> dict[str, Any] | None:
+    """Delete a single song (all its renders, .abc, .json, unshared .txt, and review entry) from `album_id`."""
+    if not _is_safe_segment(album_id):
+        return None
+    base = albums_dir.resolve()
+    album_dir = (base / album_id).resolve()
+    if album_dir.parent != base or not album_dir.is_dir():
+        return None
+
+    album_data = _scan_album_dir(album_dir, include_full_detail=False)
+    if album_data is None:
+        return None
+    matched = _find_track_in_scanned(album_data, track_key)
+    if matched is None:
+        return None
+
+    src_stem = matched.get("review_key") or matched.get("txt_stem") or _split_platform_suffix(Path(matched["track_id"]).stem)[0]
+    ops = _plan_track_file_ops(album_dir, matched, album_data["tracks"], src_stem)
+    deleted_files: list[str] = []
+    for src_path, _dest_name, should_delete in ops:
+        if should_delete and src_path.is_file():
+            _AUDIO_INFO_CACHE.pop(str(src_path), None)
+            src_path.unlink(missing_ok=True)
+            deleted_files.append(src_path.name)
+
+    rev = _read_album_review(album_dir)
+    tracks_map = dict(rev.get("tracks") or {})
+    if src_stem in tracks_map:
+        tracks_map.pop(src_stem, None)
+        rev["tracks"] = tracks_map
+        rev["updated_at"] = datetime.now(timezone.utc).isoformat()
+        _write_album_review(album_dir, rev)
+
+    album_removed = False
+    if album_id not in CURATED_ALBUM_DEFAULTS and _scan_album_dir(album_dir, include_full_detail=False) is None:
+        shutil.rmtree(album_dir, ignore_errors=True)
+        album_removed = True
+
+    return {
+        "action": "deleted_track",
+        "album_id": album_id,
+        "track_stem": src_stem,
+        "title": matched.get("title") or src_stem,
+        "deleted_files": deleted_files,
+        "album_removed": album_removed,
+    }
+
+
+def delete_entire_album(
+    album_id: str,
+    albums_dir: Path = ALBUMS_DIR,
+) -> dict[str, Any] | None:
+    """Delete an entire album directory inside `albums/`."""
+    if not _is_safe_segment(album_id):
+        return None
+    base = albums_dir.resolve()
+    album_dir = (base / album_id).resolve()
+    if album_dir.parent != base or not album_dir.is_dir():
+        return None
+
+    album_data = _scan_album_dir(album_dir, include_full_detail=False)
+    album_title = (album_data or {}).get("title") or album_id
+    track_count = (album_data or {}).get("track_count") or 0
+
+    for child in album_dir.iterdir():
+        _AUDIO_INFO_CACHE.pop(str(child), None)
+    shutil.rmtree(album_dir)
+
+    return {
+        "action": "deleted_album",
+        "album_id": album_id,
+        "album_title": album_title,
+        "deleted_track_count": track_count,
+    }

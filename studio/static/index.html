@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>YuE2 MLX Studio — Local AI Song Creation &amp; Music Analysis</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261129a" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261129b" />
 </head>
 <body>
   <div class="app-shell">
@@ -612,7 +612,12 @@
         </div>
       </div>
       <div class="modal-footer">
-        <button id="modalRemixBtn" class="btn-secondary" type="button">Load into Studio</button>
+        <div class="modal-footer-left">
+          <button id="modalRemixBtn" class="btn-secondary" type="button">Load into Studio</button>
+          <button id="modalMoveFinalBtn" class="btn-move btn-move-final" type="button" title="Move song into albums/final">→ Final</button>
+          <button id="modalMoveGoodBtn" class="btn-move btn-move-good" type="button" title="Move song into albums/good">→ Good</button>
+          <button id="modalDeleteTrackBtn" class="btn-danger btn-compact" type="button" title="Remove song and its files">🗑 Remove</button>
+        </div>
         <div class="modal-footer-right">
           <button id="modalCounterpartBtn" class="btn-counterpart hidden" type="button">⚡ Generate Counterpart</button>
           <a id="modalDownloadLink" class="btn-primary btn-compact" href="#" download>Download Audio</a>
@@ -624,6 +629,6 @@
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/app.js?v=20261129a"></script>
+  <script src="/static/app.js?v=20261129b"></script>
 </body>
 </html>
