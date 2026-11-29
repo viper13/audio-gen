@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>YuE2 MLX Studio — Local AI Song Creation &amp; Music Analysis</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261129b" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261129c" />
 </head>
 <body>
   <div class="app-shell">
@@ -238,9 +238,11 @@
               <label class="field-label" for="lengthSelect">Length Budget</label>
               <select id="lengthSelect">
                 <option value="600">Quick Preview (~24s · 600 tok)</option>
-                <option value="1200" selected>Short Track (~48s · 1200 tok)</option>
-                <option value="2500">Standard Song (~100s · 2500 tok)</option>
-                <option value="5000">Full Song (~3m+ · 5000 tok)</option>
+                <option value="1200">Short Track (~48s · 1200 tok)</option>
+                <option value="2500">Medium Song (~1m 40s · 2500 tok)</option>
+                <option value="5000">Standard Song (~3m 20s · 5000 tok)</option>
+                <option value="7500">Full Song (~5m · 7500 tok)</option>
+                <option value="9000" selected>Extended Full Song (up to 6m · 9000 tok)</option>
               </select>
             </div>
           </div>
@@ -629,6 +631,6 @@
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/app.js?v=20261129b"></script>
+  <script src="/static/app.js?v=20261129c"></script>
 </body>
 </html>

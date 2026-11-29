@@ -102,7 +102,7 @@ class GenerateRequest(BaseModel):
     cot: Literal["full", "melody", "off"] = "melody"
     precision: Literal["8bit", "bf16", "4bit", "fp8"] = "8bit"
     ode_steps: int = Field(default=8, ge=1, le=64)
-    max_tokens: int = Field(default=1200, ge=200, le=9000)
+    max_tokens: int = Field(default=9000, ge=200, le=9000)
     min_tokens: int = Field(default=200, ge=0, le=9000)
     seed: int | None = Field(default=None, ge=0, le=2**63 - 1)
     instrumental: bool = False

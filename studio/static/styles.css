@@ -1123,6 +1123,12 @@ input[type="range"] {
   color: #bae6fd;
 }
 
+.badge-truncated {
+  background: rgba(248, 113, 113, 0.14);
+  border-color: rgba(248, 113, 113, 0.38);
+  color: #fca5a5;
+}
+
 .album-tab-draft {
   border-style: dashed;
 }

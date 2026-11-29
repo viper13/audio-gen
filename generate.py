@@ -134,7 +134,7 @@ def main() -> int:
     instrumental = bool(args.instrumental or parsed_meta.get("instrumental", False))
     cot = args.mode or parsed_meta.get("cot") or "melody"
     steps = args.steps if args.steps is not None else int(parsed_meta.get("ode_steps") or (32 if BACKEND == "torch" else 8))
-    max_tokens = args.max_tokens if args.max_tokens is not None else int(parsed_meta.get("max_tokens") or 1200)
+    max_tokens = args.max_tokens if args.max_tokens is not None else int(parsed_meta.get("max_tokens") or 9000)
     seed = args.seed if args.seed is not None else parsed_meta.get("seed")
 
     if not style.strip():

@@ -238,7 +238,7 @@ def _parse_track_txt(txt_path: Path) -> dict[str, Any]:
     if m_steps:
         ode_steps = int(m_steps.group(1))
 
-    max_tokens = 2500
+    max_tokens = 9000
     m_tok = re.search(r"(\d+)", settings_kv.get("max tokens", ""))
     if m_tok:
         max_tokens = int(m_tok.group(1))
@@ -344,6 +344,15 @@ def _read_version_sidecar(album_dir: Path, audio_stem: str) -> dict[str, Any]:
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
+
+
+def _is_version_truncated(sidecar: dict[str, Any], duration_sec: float, max_tokens: int) -> bool:
+    trunc = sidecar.get("truncated")
+    if isinstance(trunc, dict) and "semantic" in trunc:
+        return bool(trunc["semantic"])
+    if max_tokens > 0 and duration_sec > 0.0 and abs(duration_sec - (max_tokens / 25.0)) <= 0.25:
+        return True
+    return False
 
 
 def normalize_review_state(raw: str | None) -> str:
@@ -653,6 +662,9 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
             gen_iso = datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
             plat_val = vkey if vkey in {"mac", "win", "linux"} else None
 
+            ver_max_tokens = int(sidecar.get("max_tokens") or meta.get("max_tokens", 9000))
+            ver_truncated = _is_version_truncated(sidecar, duration, ver_max_tokens)
+
             ver_obj: dict[str, Any] = {
                 "key": vkey,
                 "platform": plat_val,
@@ -666,10 +678,11 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
                 "file_size_mb": round(st.st_size / (1024 * 1024), 2),
                 "has_abc": abc_path is not None,
                 "has_sidecar": bool(sidecar),
+                "truncated": ver_truncated,
                 "seed": sidecar.get("seed") if sidecar.get("seed") is not None else meta.get("seed"),
                 "cot": sidecar.get("cot") or meta.get("cot", "melody"),
                 "ode_steps": int(sidecar.get("ode_steps") or meta.get("ode_steps", 16)),
-                "max_tokens": int(sidecar.get("max_tokens") or meta.get("max_tokens", 2500)),
+                "max_tokens": ver_max_tokens,
                 "generated_at": gen_iso,
                 "generated_ts": round(mtime, 3),
             }
@@ -753,8 +766,9 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
             "instrumental": instrumental,
             "cot": meta.get("cot", "melody"),
             "ode_steps": meta.get("ode_steps", 16),
-            "max_tokens": meta.get("max_tokens", 2500),
+            "max_tokens": meta.get("max_tokens", 9000),
             "seed": meta.get("seed"),
+            "truncated": bool(primary_ver.get("truncated")),
             "format": primary_ver["format"],
             "sample_rate": primary_ver["sample_rate"],
             "audio_seconds": primary_ver["audio_seconds"],
@@ -836,8 +850,9 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
             "instrumental": bool(meta.get("instrumental", False)),
             "cot": meta.get("cot", "melody"),
             "ode_steps": meta.get("ode_steps", 32),
-            "max_tokens": meta.get("max_tokens", 5000),
+            "max_tokens": meta.get("max_tokens", 9000),
             "seed": meta.get("seed"),
+            "truncated": False,
             "format": "TXT",
             "sample_rate": 0,
             "audio_seconds": 0.0,
@@ -973,6 +988,7 @@ def get_album_track_detail(album_id: str, track_id: str, albums_dir: Path = ALBU
                     sample_rate=ver["sample_rate"],
                     audio_seconds=ver["audio_seconds"],
                     file_size_mb=ver["file_size_mb"],
+                    truncated=bool(ver.get("truncated")),
                     created_at=ver["generated_at"],
                     audio_url=ver["audio_url"],
                     detail_url=ver["detail_url"],
@@ -1049,7 +1065,10 @@ def build_counterpart_generation_payload(
 
     seed = sidecar.get("seed") if sidecar.get("seed") is not None else matched_track.get("seed")
     ode_steps = max(1, min(64, int(sidecar.get("ode_steps") or matched_track.get("ode_steps") or 32)))
-    max_tokens = max(200, min(9000, int(sidecar.get("max_tokens") or matched_track.get("max_tokens") or 5000)))
+    raw_max_tokens = int(sidecar.get("max_tokens") or matched_track.get("max_tokens") or 9000)
+    if matched_ver.get("truncated"):
+        raw_max_tokens = max(raw_max_tokens, 9000)
+    max_tokens = max(200, min(9000, raw_max_tokens))
     min_tokens = max(0, min(max_tokens, int(sidecar.get("min_tokens") or 200)))
     temperature = float(sidecar.get("temperature", 1.0))
     top_p = float(sidecar.get("top_p", 0.95))
@@ -1151,7 +1170,7 @@ def collect_missing_album_jobs(
                     cot = raw_cot if raw_cot in {"full", "melody", "off"} else "melody"
 
                 ode_steps = max(1, min(64, int(track.get("ode_steps") or 32)))
-                max_tokens = max(200, min(9000, int(track.get("max_tokens") or 5000)))
+                max_tokens = max(200, min(9000, int(track.get("max_tokens") or 9000)))
                 seed = track.get("seed")
 
                 jobs.append(

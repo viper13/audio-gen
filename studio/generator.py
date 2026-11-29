@@ -22,6 +22,7 @@ os.environ.setdefault("MLX_ENABLE_TF32", "0")
 from .config import (
     ALBUMS_DIR,
     BACKEND,
+    CUDA_SYSMEM_FALLBACK,
     DEFAULT_MODEL_DIR,
     DEFAULT_VAE_DIR,
     OUTPUTS_DIR,
@@ -81,6 +82,7 @@ def _export_song_to_album(
     platform_tag: str,
     effective_precision: str = "bf16",
     audio_seconds: float | None = None,
+    truncated: dict[str, bool] | None = None,
     albums_dir: Path = ALBUMS_DIR,
 ) -> dict[str, str | None]:
     album_id = (params.album_id or "").strip()
@@ -152,6 +154,7 @@ def _export_song_to_album(
         "audio_file": audio_dest.name,
         "abc_file": abc_dest.name if abc_dest.is_file() else None,
         "audio_seconds": round(float(audio_seconds), 2) if audio_seconds is not None else None,
+        "truncated": dict(truncated) if isinstance(truncated, dict) else None,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     sidecar_dest.write_text(
@@ -207,7 +210,7 @@ class GenerateParams:
     cot: str = "melody"  # full | melody | off
     precision: str = "8bit"  # 8bit | bf16 | 4bit
     ode_steps: int = 8  # 8 (fast) | 16 | 32 (studio)
-    max_tokens: int = 1200  # semantic tokens (25 tok/s => 1200 ~ 48s, 3000 ~ 120s, 6000 ~ 240s)
+    max_tokens: int = 9000  # semantic tokens (25 tok/s => up to 360s; stops early on MUSIC_END)
     min_tokens: int = 200
     seed: int | None = None
     instrumental: bool = False
@@ -409,18 +412,328 @@ def _ensure_cuda_graph_attention_backend() -> None:
     _CUDA_GRAPH_PATCHED = True
 
 
+_CUDA_FRACTION_LOCK = threading.Lock()
+
+
+def _is_cuda_oom(exc: BaseException) -> bool:
+    import torch
+
+    if hasattr(torch, "OutOfMemoryError") and isinstance(exc, torch.OutOfMemoryError):
+        return True
+    cuda_oom_cls = getattr(torch.cuda, "OutOfMemoryError", None)
+    if cuda_oom_cls is not None and isinstance(exc, cuda_oom_cls):
+        return True
+    return isinstance(exc, RuntimeError) and "out of memory" in str(exc).lower()
+
+
 def _make_torch_studio_pipeline(on_stage_event: Callable[[dict], None]):
-    """Dynamically subclass upstream PyTorch/CUDA YuE2Pipeline for progress streaming."""
+    """Dynamically subclass upstream PyTorch/CUDA YuE2Pipeline for progress streaming & Windows RAM spillover."""
+    import torch
+
     _ensure_cuda_graph_attention_backend()
     from yue2.pipeline import YuE2Pipeline
 
     class TorchStudioYuE2Pipeline(YuE2Pipeline):
+        def __init__(
+            self,
+            *args,
+            allow_sysmem_fallback: bool = CUDA_SYSMEM_FALLBACK,
+            nar_query_chunk_size: int | None = None,
+            **kwargs,
+        ):
+            self.allow_sysmem_fallback = bool(allow_sysmem_fallback)
+            self.nar_query_chunk_size = nar_query_chunk_size
+            if self.allow_sysmem_fallback and kwargs.get("memory_budget_gib") is not None:
+                kwargs["memory_budget_gib"] = max(4.5, float(kwargs["memory_budget_gib"]))
+
+            # Prevent upstream YuE2Pipeline.__init__ from calling set_per_process_memory_fraction(),
+            # which artificially hard-caps PyTorch below total VRAM and blocks Windows WDDM Shared System RAM spillover.
+            with _CUDA_FRACTION_LOCK:
+                orig_set_frac = torch.cuda.set_per_process_memory_fraction
+                try:
+                    if self.allow_sysmem_fallback:
+                        torch.cuda.set_per_process_memory_fraction = lambda *_a, **_kw: None
+                    super().__init__(*args, **kwargs)
+                finally:
+                    torch.cuda.set_per_process_memory_fraction = orig_set_frac
+
         @contextmanager
         def _status(self, label, *, total=None, unit=None):
             with super()._status(label, total=total, unit=unit) as inner:
                 proxy = _ProgressStageProxy(inner, label, unit, total, on_stage_event)
                 yield proxy
                 proxy._push(force=True, status="completed")
+
+        def _generate(self, prefix, sampling, seed, phase, **kwargs):
+            if self.backend == "vllm" or not self.allow_sysmem_fallback:
+                return super()._generate(prefix, sampling, seed, phase, **kwargs)
+
+            from yue2.sampling import generate_tokens
+
+            try:
+                model = self._load_model()
+            except Exception as exc:
+                if not _is_cuda_oom(exc) or self._model is None:
+                    raise
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                model = self._model.to("cpu")
+
+            callback = kwargs.pop("on_token", None)
+            label = "Planning score" if phase == "abc" else "Generating song"
+
+            use_graph = self.backend != "torch-eager" and next(model.parameters()).device.type == "cuda"
+            if use_graph and torch.cuda.is_available():
+                try:
+                    free_bytes, _ = torch.cuda.mem_get_info(self.device)
+                    branches = 1 if kwargs.get("cfg_scale", 1.0) == 1.0 else 2
+                    capacity = len(prefix) + int(sampling.max_tokens)
+                    cfg = model.config
+                    kv_bytes = (
+                        branches
+                        * capacity
+                        * 2
+                        * cfg.num_hidden_layers
+                        * cfg.num_key_value_heads
+                        * cfg.head_dim
+                        * 2
+                    )
+                    # Skip static CUDAGraph capture when KV cache will spill into Windows Shared System RAM
+                    if free_bytes < kv_bytes + (512 * 2**20):
+                        use_graph = False
+                except Exception:
+                    pass
+
+            with self._status(label, unit="tokens") as status:
+                def on_output(token_phase, token):
+                    status.advance()
+                    if callback is not None:
+                        callback(token_phase, token)
+
+                observed = on_output if self.progress else callback
+                try:
+                    result = generate_tokens(
+                        model,
+                        prefix,
+                        sampling,
+                        seed,
+                        phase,
+                        use_cuda_graph=use_graph,
+                        on_token=observed,
+                        **kwargs,
+                    )
+                except Exception as exc:
+                    if not _is_cuda_oom(exc):
+                        raise
+                    gc.collect()
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                    status.update(0)
+                    result = None
+                    if use_graph:
+                        try:
+                            result = generate_tokens(
+                                model,
+                                prefix,
+                                sampling,
+                                seed,
+                                phase,
+                                use_cuda_graph=False,
+                                on_token=observed,
+                                **kwargs,
+                            )
+                        except Exception as exc2:
+                            if not _is_cuda_oom(exc2):
+                                raise
+                            result = None
+
+                    if result is None:
+                        if self.quantization != "none":
+                            from yue2.quantization import restore_ar
+
+                            restore_ar(model)
+                        gc.collect()
+                        model.to("cpu")
+                        if torch.cuda.is_available():
+                            torch.cuda.empty_cache()
+                        status.update(0)
+                        result = generate_tokens(
+                            model,
+                            prefix,
+                            sampling,
+                            seed,
+                            phase,
+                            use_cuda_graph=False,
+                            on_token=observed,
+                            **kwargs,
+                        )
+
+                if result[2]:
+                    status.finish(status="truncated")
+                return result
+
+        def synthesize(self, semantic, *, cancelled=None):
+            if not self.allow_sysmem_fallback:
+                return super().synthesize(semantic, cancelled=cancelled)
+
+            from yue2.nar import synthesize as nar_synthesize
+            from yue2.pipeline import SemanticResult
+            from yue2.protocol import token_prefixes
+
+            if self.backend == "vllm":
+                from yue2.fast import close_vllm
+
+                close_vllm(self)
+            if not isinstance(semantic, SemanticResult):
+                raise TypeError("Pass the SemanticResult returned by generate_semantic()")
+            if token_prefixes(semantic.plan.request, self.tokenizer, semantic.plan.abc_ids) != semantic.plan.prefix:
+                raise ValueError("Semantic result does not retain the request's exact prefix")
+            if self.quantization != "none":
+                from yue2.quantization import restore_ar
+
+                restore_ar(self._model)
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+            try:
+                model = self._load_model(for_nar=True)
+            except Exception as exc:
+                if not _is_cuda_oom(exc) or self._model is None:
+                    raise
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                model = self._model.to("cpu")
+
+            model_on_cuda = next(model.parameters()).device.type == "cuda"
+            q_chunk = self.nar_query_chunk_size
+            if q_chunk is None and model_on_cuda and torch.cuda.is_available():
+                try:
+                    free_bytes, total_bytes = torch.cuda.mem_get_info(self.device)
+                    if total_bytes <= 16 * (2**30) or free_bytes < 4 * (2**30):
+                        q_chunk = 512
+                except Exception:
+                    q_chunk = 512
+
+            with self._status("Synthesizing audio", unit="steps") as status:
+                report = (lambda completed, total: status.update(completed, total=total)) if self.progress else None
+                try:
+                    result = nar_synthesize(
+                        model,
+                        semantic.plan.prefix,
+                        semantic.tokens,
+                        semantic.plan.request.seed,
+                        steps=self.generation_config.ode_steps,
+                        context=self.generation_config.context,
+                        offload_ar=self.offload_ar if model_on_cuda else False,
+                        cancelled=cancelled,
+                        query_chunk_size=q_chunk if model_on_cuda else 256,
+                        on_progress=report,
+                    )
+                except Exception as exc:
+                    if not _is_cuda_oom(exc):
+                        raise
+                    gc.collect()
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                    status.update(0)
+                    try:
+                        result = nar_synthesize(
+                            model,
+                            semantic.plan.prefix,
+                            semantic.tokens,
+                            semantic.plan.request.seed,
+                            steps=self.generation_config.ode_steps,
+                            context=self.generation_config.context,
+                            offload_ar=True,
+                            cancelled=cancelled,
+                            query_chunk_size=128,
+                            on_progress=report,
+                        )
+                    except Exception as exc2:
+                        if not _is_cuda_oom(exc2):
+                            raise
+                        gc.collect()
+                        model.to("cpu")
+                        if torch.cuda.is_available():
+                            torch.cuda.empty_cache()
+                        status.update(0)
+                        result = nar_synthesize(
+                            model,
+                            semantic.plan.prefix,
+                            semantic.tokens,
+                            semantic.plan.request.seed,
+                            steps=self.generation_config.ode_steps,
+                            context=self.generation_config.context,
+                            offload_ar=False,
+                            cancelled=cancelled,
+                            query_chunk_size=256,
+                            on_progress=report,
+                        )
+                return result.detach().float().cpu().numpy()
+
+        def decode(self, latents, *, full=False, vae=None):
+            if not self.allow_sysmem_fallback:
+                return super().decode(latents, full=full, vae=vae)
+
+            try:
+                return super().decode(latents, full=full, vae=vae)
+            except Exception as exc:
+                if not _is_cuda_oom(exc):
+                    raise
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                if not full and self.vae_core_frames > 64:
+                    prev_frames = self.vae_core_frames
+                    self.vae_core_frames = 64
+                    try:
+                        return super().decode(latents, full=False, vae=vae)
+                    except Exception as exc2:
+                        if not _is_cuda_oom(exc2):
+                            raise
+                    finally:
+                        self.vae_core_frames = prev_frames
+
+                # Ultimate fallback: decode tiles directly in System RAM (CPU FP32)
+                from yue2.modeling_vae import YuE2VAE
+
+                gc.collect()
+                if self._model is not None:
+                    self._model.to("cpu")
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                if vae is not None:
+                    cpu_vae = YuE2VAE.from_pretrained(vae, decoder_only=True, device="cpu")
+                else:
+                    if self._vae is None:
+                        self._vae = YuE2VAE.from_pretrained(
+                            self.vae_dir, decoder_only=True, device="cpu", local_files_only=True
+                        )
+                    cpu_vae = self._vae.to("cpu")
+
+                z = torch.as_tensor(latents, dtype=torch.float32)
+                if z.ndim == 2 and z.shape[1] == 64:
+                    z = z.T.unsqueeze(0)
+                if z.ndim != 3 or z.shape[0] != 1 or z.shape[1] != 64:
+                    raise ValueError("Expected latents [T,64] or [1,64,T]")
+
+                core = min(128, max(32, self.vae_core_frames))
+                tiles = (z.shape[-1] + core - 1) // core
+                with self._status("Decoding audio (System RAM fallback)", total=tiles, unit="chunks") as status:
+                    report = (lambda completed, total: status.update(completed, total=total)) if self.progress else None
+                    with torch.inference_mode():
+                        audio = cpu_vae.decode_tiled(
+                            z,
+                            core_frames=core,
+                            halo_frames=16,
+                            output_device="cpu",
+                            on_progress=report,
+                        )
+                    if not torch.isfinite(audio).all():
+                        raise ValueError("VAE produced non-finite audio")
+                    return audio[0].float().clamp(-1, 1).T.contiguous().numpy()
 
     return TorchStudioYuE2Pipeline
 
@@ -1016,7 +1329,16 @@ class GenerationManager:
                 torch_quant = "fp8" if (params.precision == "fp8" and can_fp8) else "none"
                 effective_precision = "fp8" if torch_quant == "fp8" else "bf16"
                 offload_ar = budget <= 16.0
+                nar_query_chunk = 512 if budget <= 16.0 else None
                 vae_core_frames = 256 if budget <= 12.5 else 512
+                if torch.cuda.is_available():
+                    try:
+                        free_vram_gib = torch.cuda.mem_get_info(0)[0] / (2**30)
+                        if free_vram_gib < 3.5:
+                            vae_core_frames = min(vae_core_frames, 128)
+                            nar_query_chunk = 256
+                    except Exception:
+                        pass
 
                 StudioPipe = _make_torch_studio_pipeline(
                     lambda info: self._handle_stage_update(info, params)
@@ -1029,6 +1351,8 @@ class GenerationManager:
                     backend=torch_backend,
                     quantization=torch_quant,
                     offload_ar=offload_ar,
+                    allow_sysmem_fallback=CUDA_SYSMEM_FALLBACK,
+                    nar_query_chunk_size=nar_query_chunk,
                     local_files_only=True,
                     generation_config=gen_config,
                     vae_core_frames=vae_core_frames,
@@ -1156,6 +1480,19 @@ class GenerationManager:
                         noise,
                     )
 
+            # Apply a smooth 1.5s cosine fade-out ONLY when generation hit max_tokens without MUSIC_END
+            # so preview renders or capped tracks never end with an abrupt mid-waveform click.
+            if getattr(result.semantic, "truncated", False) and len(result.audio) > 0:
+                import numpy as np
+
+                sr = int(result.sample_rate or 48000)
+                fade_samples = min(int(sr * 1.5), len(result.audio) // 6)
+                if fade_samples > 0:
+                    curve = (0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fade_samples, dtype=np.float32))))[:, None]
+                    faded = result.audio.copy()
+                    faded[-fade_samples:] *= curve
+                    result.audio = faded
+
             # Save artifacts outside GPUExecution context so disk I/O never fights the memory guard
             with self._lock:
                 self._state.stage = "saving"
@@ -1178,6 +1515,7 @@ class GenerationManager:
                         platform_tag=plat,
                         effective_precision=effective_precision,
                         audio_seconds=rendered_seconds,
+                        truncated=result.truncated,
                         albums_dir=ALBUMS_DIR,
                     )
                 except Exception:
@@ -1215,8 +1553,9 @@ class GenerationManager:
             if isinstance(exc, MemoryError) or "memory" in msg.lower() or "swapping" in msg.lower() or "out of memory" in msg.lower():
                 if BACKEND == "torch":
                     msg = (
-                        f"{msg}. Tip for 12 GB NVIDIA GPU: close other GPU-heavy apps/browsers, "
-                        "use 8 ODE steps, and shorter max tokens (600–1200)."
+                        f"{msg}. Tip for NVIDIA GPU on Windows: ensure System RAM has free headroom "
+                        "(and NVIDIA Control Panel 'CUDA - Sysmem Fallback Policy' is not disabled), "
+                        "or close other memory-heavy apps."
                     )
                 else:
                     msg = (

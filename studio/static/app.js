@@ -726,8 +726,11 @@
 
     $("deviceLabel").textContent = rt.device_name || (isTorch ? "CUDA GPU" : "Apple Silicon");
     if (isTorch && mem.vram_total_gib != null) {
+      const ramOverflowHint = rt.cuda_sysmem_fallback
+        ? ` + System RAM spillover enabled (${mem.available_gib ?? "--"} / ${mem.total_gib ?? "--"} GB RAM free)`
+        : ` (${mem.available_gib ?? "--"} / ${mem.total_gib ?? "--"} GB System RAM free)`;
       $("memoryLabel").textContent = `${mem.vram_available_gib ?? "--"} / ${mem.vram_total_gib} GB VRAM`;
-      $("memoryPill").title = `GPU VRAM (${mem.available_gib ?? "--"} / ${mem.total_gib ?? "--"} GB System RAM free)`;
+      $("memoryPill").title = `GPU VRAM${ramOverflowHint}`;
     } else {
       $("memoryLabel").textContent = `${mem.available_gib ?? "--"} / ${mem.total_gib ?? "--"} GB free`;
     }
@@ -737,8 +740,9 @@
     dot.className = "dot " + (gpuOk ? (mem.low_memory_warning ? "dot-warn" : "dot-ok") : "dot-danger");
     $("lowMemNotice").classList.toggle("hidden", !mem.low_memory_warning);
     if (isTorch) {
-      $("lowMemNotice").innerHTML =
-        "<strong>Low available GPU VRAM detected:</strong> Close other GPU-heavy apps before generating to keep headroom for the YuE2-3B CUDA pipeline.";
+      $("lowMemNotice").innerHTML = rt.cuda_sysmem_fallback
+        ? "<strong>Low free GPU VRAM detected:</strong> Excess CUDA memory will automatically spill into System RAM (runs slower over PCIe; close other GPU apps for peak speed)."
+        : "<strong>Low available GPU VRAM detected:</strong> Close other GPU-heavy apps before generating to keep headroom for the YuE2-3B CUDA pipeline.";
       const prec = $("precisionSelect");
       if (prec && !prec.dataset.torchConfigured) {
         prec.dataset.torchConfigured = "1";
@@ -935,6 +939,12 @@
       const baseStem = detail.txt_stem || sanitizeStemPreview(detail.track_id || baseTitle, "track");
       const targetStem = asRemix ? `${baseStem}_remix` : baseStem;
       const hostPlat = getHostPlatformTag();
+      const anyTruncated = Boolean(
+        detail.truncated || Object.values(detail.versions || {}).some((v) => v && v.truncated)
+      );
+      const effectiveMaxTokens = anyTruncated
+        ? Math.max(detail.max_tokens || 9000, 9000)
+        : detail.max_tokens || 9000;
       applyPreset(
         {
           name: `${detail.album_title ? detail.album_title + " · " : ""}${baseTitle} → _${hostPlat}`,
@@ -943,7 +953,7 @@
           lyrics: detail.lyrics || "",
           cot: detail.cot || "melody",
           ode_steps: detail.ode_steps || 32,
-          max_tokens: detail.max_tokens || 5000,
+          max_tokens: effectiveMaxTokens,
           precision: state.models && state.models.backend === "torch" ? "bf16" : "8bit",
           instrumental: Boolean(detail.instrumental),
           seed: detail.seed ?? null,
@@ -1752,6 +1762,7 @@
           const durSec = activeVer ? activeVer.audio_seconds : track.audio_seconds;
           const fmtName = activeVer ? activeVer.format : track.format;
           const sizeMb = activeVer ? activeVer.file_size_mb : track.file_size_mb;
+          const isTruncated = Boolean(activeVer ? activeVer.truncated : track.truncated);
           info.innerHTML = `
             <div class="song-title-line">
               ${numPrefix ? `<span class="track-num mono">#${numPrefix}</span>` : ""}
@@ -1765,6 +1776,11 @@
                   ? `<span class="badge badge-accent mono">${fmtTime(durSec)}</span>`
                   : '<span class="badge badge-draft">Prompt Ready</span>'
               }
+              ${
+                hasAudio && isTruncated
+                  ? '<span class="badge badge-truncated" title="Hit max_tokens ceiling before song ending — load into Create (9000 tok) to render full ending">⚠ Truncated</span>'
+                  : ""
+              }
               ${track.bpm ? `<span class="badge mono">${track.bpm}</span>` : ""}
               ${track.key ? `<span class="badge mono">${track.key}</span>` : ""}
               ${track.language ? `<span class="badge">${track.language}</span>` : ""}
@@ -1773,7 +1789,7 @@
               ${
                 hasAudio
                   ? `<span class="badge mono">${fmtName} · ${sizeMb} MB</span>`
-                  : `<span class="badge mono">${track.ode_steps || 32} steps · ${track.max_tokens || 5000} tok</span>`
+                  : `<span class="badge mono">${track.ode_steps || 32} steps · ${track.max_tokens || 9000} tok</span>`
               }
             </div>`;
           info.querySelector(".song-title").textContent = track.title;
@@ -2350,11 +2366,17 @@
         $("modalConceptSection").classList.toggle("hidden", !hasConcept);
         if (hasConcept) $("modalConcept").textContent = fullConcept;
 
+        const effTruncated = Boolean(ver ? ver.truncated : detail.truncated);
         $("modalBadges").innerHTML = `
           ${
             hasAudio
               ? `<span class="badge badge-accent mono">${fmtTime(effSeconds)}</span>`
               : '<span class="badge badge-draft">Prompt Ready</span>'
+          }
+          ${
+            hasAudio && effTruncated
+              ? '<span class="badge badge-truncated" title="Hit max_tokens ceiling before song ending — load into Create (9000 tok) to render full ending">⚠ Truncated</span>'
+              : ""
           }
           ${vkey === "mac" || vkey === "win" ? `<span class="badge badge-platform plat-${vkey} mono">${platformIcon(vkey)} _${vkey}</span>` : ""}
           <span class="badge">${detail.album_title}</span>
@@ -2362,7 +2384,7 @@
           ${detail.language ? `<span class="badge">${detail.language}</span>` : ""}
           ${detail.bpm ? `<span class="badge mono">${detail.bpm}</span>` : ""}
           ${detail.key ? `<span class="badge mono">${detail.key}</span>` : ""}
-          <span class="badge mono">${hasAudio ? effFormat : `${detail.ode_steps || 32} steps · ${detail.max_tokens || 5000} tok`}</span>
+          <span class="badge mono">${hasAudio ? effFormat : `${detail.ode_steps || 32} steps · ${detail.max_tokens || 9000} tok`}</span>
         `;
 
         const hasAbc = Boolean(effAbc && effAbc.trim());

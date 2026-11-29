@@ -65,6 +65,15 @@ def detect_backend() -> str:
 BACKEND = detect_backend()
 
 
+def is_cuda_sysmem_fallback_enabled() -> bool:
+    """Whether PyTorch CUDA may spill beyond physical VRAM into Windows Shared System RAM (default: enabled)."""
+    raw = os.environ.get("STUDIO_CUDA_SYSMEM_FALLBACK", "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+CUDA_SYSMEM_FALLBACK = is_cuda_sysmem_fallback_enabled()
+
+
 def detect_platform_tag() -> str:
     """Return short platform suffix ('mac' on macOS/MLX, 'win' on Windows, 'linux' on Linux)."""
     override = os.environ.get("STUDIO_PLATFORM_TAG", "").strip().lower()
@@ -188,9 +197,13 @@ def get_system_status() -> dict:
                 vram_total_gib = round(total_bytes / (2**30), 2)
                 vram_available_gib = round(free_bytes / (2**30), 2)
                 bf16_ok = bool(torch.cuda.is_bf16_supported())
+                sysmem_ok = bool(CUDA_SYSMEM_FALLBACK)
+                shared_ram_gib = round(total_gib / 2.0, 2) if (platform.system() == "Windows" and sysmem_ok) else 0.0
                 runtime_info.update(
                     supported=bf16_ok,
                     cuda=True,
+                    cuda_sysmem_fallback=sysmem_ok,
+                    shared_ram_limit_gib=shared_ram_gib,
                     device_name=props.name,
                     architecture=f"CUDA sm_{props.major}{props.minor}",
                     compute_capability=[props.major, props.minor],
