@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>YuE2 MLX Studio — Local AI Song Creation &amp; Music Analysis</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261128f" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261129a" />
 </head>
 <body>
   <div class="app-shell">
@@ -312,7 +312,16 @@
               <button type="button" class="ver-seg-btn" data-plat="mac" title="Prefer macOS (MLX) version when available">🍎 Mac</button>
               <button type="button" class="ver-seg-btn" data-plat="win" title="Prefer Windows (CUDA) version when available">🪟 Win</button>
             </div>
-            <input id="searchLibrary" class="search-input" type="search" placeholder="Filter albums or tracks..." />
+            <select id="filterReviewState" class="review-filter-select" title="Filter albums &amp; songs by mark / state or notes">
+              <option value="all">All States</option>
+              <option value="ready_for_release">🚀 Ready for Release</option>
+              <option value="perfect">★ Perfect</option>
+              <option value="good">✓ Good</option>
+              <option value="bad">✕ Bad</option>
+              <option value="has_notes">📝 Has Notes</option>
+              <option value="unmarked">— Unmarked</option>
+            </select>
+            <input id="searchLibrary" class="search-input" type="search" placeholder="Filter albums, songs or notes..." />
             <button id="toggleAllAlbumsBtn" class="btn-secondary btn-compact" type="button" title="Collapse or expand all albums">Collapse All</button>
             <button id="refreshAlbumsBtn" class="btn-icon" type="button" title="Refresh albums">↻</button>
           </div>
@@ -556,6 +565,24 @@
         <button id="modalCloseBtn" class="btn-icon" type="button" aria-label="Close">✕</button>
       </div>
       <div class="modal-body">
+        <div class="modal-section modal-review-section" id="modalReviewSection">
+          <div class="label-row">
+            <span class="field-label">Song Mark / State &amp; Update Notes</span>
+            <select id="modalStateSelect" class="state-select">
+              <option value="">— State —</option>
+              <option value="bad">✕ Bad</option>
+              <option value="good">✓ Good</option>
+              <option value="perfect">★ Perfect</option>
+              <option value="ready_for_release">🚀 Ready for Release</option>
+            </select>
+          </div>
+          <div class="review-editor-row">
+            <textarea id="modalNotesInput" rows="2" placeholder="Add notes for updating lyrics, melody, vocals, or arrangement (Ctrl+Enter to save)..."></textarea>
+            <div class="review-editor-actions">
+              <button id="modalSaveNotesBtn" class="btn-secondary btn-compact" type="button">Save Note</button>
+            </div>
+          </div>
+        </div>
         <div class="modal-section hidden" id="modalVersionSection">
           <div class="field-label">Available Platform Versions (Click to Listen / Inspect)</div>
           <div id="modalVersionBar" class="version-switch-row"></div>
@@ -597,6 +624,6 @@
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/app.js?v=20261128f"></script>
+  <script src="/static/app.js?v=20261129a"></script>
 </body>
 </html>

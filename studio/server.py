@@ -22,6 +22,8 @@ from .albums import (
     get_album_track_detail,
     list_albums,
     resolve_album_track_path,
+    update_album_review,
+    update_track_review,
 )
 from .analyzer import (
     ALLOWED_AUDIO_EXTS,
@@ -118,6 +120,11 @@ class CounterpartGenerateRequest(BaseModel):
 class BatchGenerateMissingRequest(BaseModel):
     album_id: str | None = Field(default=None, max_length=120)
     precision: Literal["8bit", "bf16", "4bit", "fp8"] | None = None
+
+
+class ReviewUpdateRequest(BaseModel):
+    state: str | None = Field(default=None, max_length=40)
+    notes: str | None = Field(default=None, max_length=4000)
 
 
 broker = EventBroker()
@@ -349,6 +356,41 @@ async def api_album_track_detail(album_id: str, track_id: str) -> dict:
     if detail is None:
         raise HTTPException(status_code=404, detail="Album track not found")
     return detail
+
+
+@app.patch("/api/albums/{album_id}/review")
+async def api_update_album_review(album_id: str, req: ReviewUpdateRequest) -> dict:
+    try:
+        updated = update_album_review(
+            album_id,
+            state=req.state,
+            notes=req.notes,
+            albums_dir=ALBUMS_DIR,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Album not found")
+    broker.publish("albums_updated", updated)
+    return updated
+
+
+@app.patch("/api/albums/{album_id}/tracks/{review_key}/review")
+async def api_update_track_review(album_id: str, review_key: str, req: ReviewUpdateRequest) -> dict:
+    try:
+        updated = update_track_review(
+            album_id,
+            review_key,
+            state=req.state,
+            notes=req.notes,
+            albums_dir=ALBUMS_DIR,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Album or track key not found")
+    broker.publish("albums_updated", updated)
+    return updated
 
 
 @app.get("/api/albums/{album_id}/tracks/{track_id}/audio")

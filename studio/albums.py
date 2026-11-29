@@ -35,6 +35,29 @@ VERSION_LABELS: dict[str, str] = {
     "default": "Original",
 }
 
+REVIEW_FILENAME = "album_review.json"
+
+REVIEW_STATES: dict[str, str] = {
+    "": "",
+    "bad": "Bad",
+    "good": "Good",
+    "perfect": "Perfect",
+    "ready_for_release": "Ready for Release",
+}
+
+_REVIEW_STATE_ALIASES: dict[str, str] = {
+    "": "",
+    "none": "",
+    "unmarked": "",
+    "clear": "",
+    "bad": "bad",
+    "good": "good",
+    "perfect": "perfect",
+    "ready_for_release": "ready_for_release",
+    "ready for release": "ready_for_release",
+    "ready-for-release": "ready_for_release",
+}
+
 _PLATFORM_STEM_RE = re.compile(r"^(.+?)[_-](mac|macos|mlx|win|windows|cuda|linux)$", re.IGNORECASE)
 
 # Cache (path_str) -> (mtime_ns, size_bytes, duration_sec, sample_rate)
@@ -322,6 +345,172 @@ def _read_version_sidecar(album_dir: Path, audio_stem: str) -> dict[str, Any]:
         return {}
 
 
+def normalize_review_state(raw: str | None) -> str:
+    if raw is None:
+        return ""
+    cleaned = raw.strip().lower()
+    if cleaned not in _REVIEW_STATE_ALIASES:
+        raise ValueError(
+            f"Unsupported state {raw!r}. Allowed: bad, good, perfect, ready_for_release (or empty)."
+        )
+    return _REVIEW_STATE_ALIASES[cleaned]
+
+
+def _read_album_review(album_dir: Path) -> dict[str, Any]:
+    review_path = album_dir / REVIEW_FILENAME
+    if not review_path.is_file():
+        return {"state": "", "notes": "", "updated_at": None, "tracks": {}}
+    try:
+        raw = json.loads(review_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return {"state": "", "notes": "", "updated_at": None, "tracks": {}}
+    except Exception:
+        return {"state": "", "notes": "", "updated_at": None, "tracks": {}}
+
+    try:
+        alb_state = normalize_review_state(str(raw.get("state") or ""))
+    except ValueError:
+        alb_state = ""
+    alb_notes = str(raw.get("notes") or "").strip()
+    tracks_raw = raw.get("tracks")
+    tracks_clean: dict[str, dict[str, Any]] = {}
+    if isinstance(tracks_raw, dict):
+        for k, v in tracks_raw.items():
+            if not isinstance(k, str) or not isinstance(v, dict):
+                continue
+            try:
+                t_state = normalize_review_state(str(v.get("state") or ""))
+            except ValueError:
+                t_state = ""
+            t_notes = str(v.get("notes") or "").strip()
+            if t_state or t_notes:
+                tracks_clean[k] = {
+                    "state": t_state,
+                    "notes": t_notes,
+                    "updated_at": v.get("updated_at"),
+                }
+    return {
+        "state": alb_state,
+        "notes": alb_notes,
+        "updated_at": raw.get("updated_at"),
+        "tracks": tracks_clean,
+    }
+
+
+def _write_album_review(album_dir: Path, review_data: dict[str, Any]) -> dict[str, Any]:
+    review_path = album_dir / REVIEW_FILENAME
+    alb_state = normalize_review_state(str(review_data.get("state") or ""))
+    alb_notes = str(review_data.get("notes") or "").strip()
+    tracks_in = review_data.get("tracks") or {}
+    tracks_out: dict[str, dict[str, Any]] = {}
+    for k in sorted(tracks_in.keys()):
+        v = tracks_in[k]
+        if not isinstance(v, dict):
+            continue
+        t_state = normalize_review_state(str(v.get("state") or ""))
+        t_notes = str(v.get("notes") or "").strip()
+        if t_state or t_notes:
+            tracks_out[k] = {
+                "state": t_state,
+                "notes": t_notes,
+                "updated_at": v.get("updated_at"),
+            }
+
+    if not alb_state and not alb_notes and not tracks_out:
+        review_path.unlink(missing_ok=True)
+        return {"state": "", "notes": "", "updated_at": None, "tracks": {}}
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    payload = {
+        "state": alb_state,
+        "notes": alb_notes,
+        "updated_at": review_data.get("updated_at") or now_iso,
+        "tracks": tracks_out,
+    }
+    tmp_path = album_dir / f".{REVIEW_FILENAME}.tmp"
+    tmp_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp_path.replace(review_path)
+    return payload
+
+
+def update_album_review(
+    album_id: str,
+    *,
+    state: str | None = None,
+    notes: str | None = None,
+    albums_dir: Path = ALBUMS_DIR,
+) -> dict[str, Any] | None:
+    if not _is_safe_segment(album_id):
+        return None
+    base = albums_dir.resolve()
+    album_dir = (base / album_id).resolve()
+    if album_dir.parent != base or not album_dir.is_dir():
+        return None
+
+    current = _read_album_review(album_dir)
+    if state is not None:
+        current["state"] = normalize_review_state(state)
+    if notes is not None:
+        current["notes"] = notes.strip()[:4000]
+    current["updated_at"] = datetime.now(timezone.utc).isoformat()
+    saved = _write_album_review(album_dir, current)
+    return {
+        "album_id": album_id,
+        "review_state": saved["state"],
+        "review_state_label": REVIEW_STATES.get(saved["state"], ""),
+        "review_notes": saved["notes"],
+        "review_updated_at": saved["updated_at"],
+    }
+
+
+def update_track_review(
+    album_id: str,
+    review_key: str,
+    *,
+    state: str | None = None,
+    notes: str | None = None,
+    albums_dir: Path = ALBUMS_DIR,
+) -> dict[str, Any] | None:
+    if not _is_safe_segment(album_id):
+        return None
+    clean_key = (review_key or "").strip()
+    if not clean_key or len(clean_key) > 180 or "/" in clean_key or "\\" in clean_key or clean_key in {".", ".."}:
+        return None
+    if clean_key.lower().endswith((".txt", ".mp3", ".flac", ".wav", ".m4a", ".ogg", ".opus")):
+        clean_key = _split_platform_suffix(Path(clean_key).stem)[0]
+
+    base = albums_dir.resolve()
+    album_dir = (base / album_id).resolve()
+    if album_dir.parent != base or not album_dir.is_dir():
+        return None
+
+    current = _read_album_review(album_dir)
+    tracks_map = dict(current.get("tracks") or {})
+    entry = dict(tracks_map.get(clean_key) or {"state": "", "notes": "", "updated_at": None})
+    if state is not None:
+        entry["state"] = normalize_review_state(state)
+    if notes is not None:
+        entry["notes"] = notes.strip()[:4000]
+    now_iso = datetime.now(timezone.utc).isoformat()
+    entry["updated_at"] = now_iso
+    if entry["state"] or entry["notes"]:
+        tracks_map[clean_key] = entry
+    else:
+        tracks_map.pop(clean_key, None)
+    current["tracks"] = tracks_map
+    current["updated_at"] = now_iso
+    saved = _write_album_review(album_dir, current)
+    saved_entry = (saved.get("tracks") or {}).get(clean_key) or {"state": "", "notes": "", "updated_at": None}
+    return {
+        "album_id": album_id,
+        "review_key": clean_key,
+        "review_state": saved_entry["state"],
+        "review_state_label": REVIEW_STATES.get(saved_entry["state"], ""),
+        "review_notes": saved_entry["notes"],
+        "review_updated_at": saved_entry["updated_at"],
+    }
+
+
 def _infer_cot_for_abc(abc_text: str | None, preferred_cot: str = "melody") -> str:
     if not abc_text or not abc_text.strip():
         return preferred_cot if preferred_cot in {"full", "melody", "off"} else "melody"
@@ -347,6 +536,8 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
         return None
 
     readme_info = _parse_readme(album_dir / "README.md")
+    review_data = _read_album_review(album_dir)
+    track_reviews_map: dict[str, dict[str, Any]] = review_data.get("tracks") or {}
     txt_files: dict[str, dict[str, Any]] = {}
     txt_path_by_stem: dict[str, Path] = {}
     for p in txt_paths:
@@ -519,11 +710,24 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
         available_platforms = [k for k in ("mac", "win", "linux") if k in versions]
         is_platform_tracked = bool(available_platforms)
         missing_for_host = bool(is_platform_tracked and (PLATFORM_TAG not in versions))
+        review_key = stem_no_plat if variant_raw else (txt_stem or stem_no_plat)
+        tr_rev = (
+            track_reviews_map.get(review_key)
+            or (track_reviews_map.get(stem_no_plat) if stem_no_plat != review_key else None)
+            or {}
+        )
+        tr_state = tr_rev.get("state") or ""
+        tr_notes = tr_rev.get("notes") or ""
 
         entry: dict[str, Any] = {
             "id": f"{album_id}/{track_id}",
             "track_id": track_id,
             "txt_stem": txt_stem or stem_no_plat,
+            "review_key": review_key,
+            "review_state": tr_state,
+            "review_state_label": REVIEW_STATES.get(tr_state, ""),
+            "review_notes": tr_notes,
+            "review_updated_at": tr_rev.get("updated_at"),
             "album_id": album_id,
             "album_title": album_title,
             "artist": meta.get("artist") or album_artist or "YuE2 Studio",
@@ -595,10 +799,18 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
 
         track_id = txt_path.name
         created_iso = datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
+        tr_rev = track_reviews_map.get(txt_stem) or {}
+        tr_state = tr_rev.get("state") or ""
+        tr_notes = tr_rev.get("notes") or ""
         draft_entry: dict[str, Any] = {
             "id": f"{album_id}/{track_id}",
             "track_id": track_id,
             "txt_stem": txt_stem,
+            "review_key": txt_stem,
+            "review_state": tr_state,
+            "review_state_label": REVIEW_STATES.get(tr_state, ""),
+            "review_notes": tr_notes,
+            "review_updated_at": tr_rev.get("updated_at"),
             "album_id": album_id,
             "album_title": album_title,
             "artist": meta.get("artist") or album_artist or "YuE2 Studio",
@@ -664,6 +876,15 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
     latest_iso = datetime.fromtimestamp(latest_mtime, tz=timezone.utc).isoformat()
     earliest_iso = datetime.fromtimestamp(earliest_mtime or latest_mtime, tz=timezone.utc).isoformat()
     missing_for_host_count = sum(1 for t in tracks if t.get("missing_for_host"))
+    alb_state = review_data.get("state") or ""
+    alb_notes = review_data.get("notes") or ""
+    review_counts = {
+        "bad": sum(1 for t in tracks if t.get("review_state") == "bad"),
+        "good": sum(1 for t in tracks if t.get("review_state") == "good"),
+        "perfect": sum(1 for t in tracks if t.get("review_state") == "perfect"),
+        "ready_for_release": sum(1 for t in tracks if t.get("review_state") == "ready_for_release"),
+        "with_notes": sum(1 for t in tracks if t.get("review_notes")),
+    }
 
     return {
         "id": album_id,
@@ -671,6 +892,11 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
         "artist": album_artist or "YuE2 Studio",
         "concept": album_concept,
         "languages": album_languages,
+        "review_state": alb_state,
+        "review_state_label": REVIEW_STATES.get(alb_state, ""),
+        "review_notes": alb_notes,
+        "review_updated_at": review_data.get("updated_at"),
+        "review_counts": review_counts,
         "track_count": len(tracks),
         "audio_track_count": len(grouped_audio),
         "draft_track_count": len(unmatched_txt_stems),

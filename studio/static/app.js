@@ -20,6 +20,9 @@
     playQueueIndex: -1,
     autoPlayNext: localStorage.getItem("yue2_auto_play_next") !== "0",
     preferredPlatform: localStorage.getItem("yue2_preferred_platform") || "auto",
+    selectedStateFilter: "all",
+    openNoteEditors: new Set(),
+    noteDrafts: {},
     selectedTrackVersion: {},
     waveformPeaks: null,
     modalSong: null,
@@ -50,6 +53,219 @@
 
   function trackGroupKey(track) {
     return `${track.album_id}::${track.txt_stem || track.track_id}::${track.variant || ""}`;
+  }
+
+  const REVIEW_STATES = [
+    { value: "", label: "— State —", shortIcon: "", cls: "state-none", badgeCls: "", cardCls: "" },
+    { value: "bad", label: "✕ Bad", shortIcon: "✕", cls: "state-bad", badgeCls: "badge-state-bad", cardCls: "card-state-bad" },
+    { value: "good", label: "✓ Good", shortIcon: "✓", cls: "state-good", badgeCls: "badge-state-good", cardCls: "card-state-good" },
+    { value: "perfect", label: "★ Perfect", shortIcon: "★", cls: "state-perfect", badgeCls: "badge-state-perfect", cardCls: "card-state-perfect" },
+    {
+      value: "ready_for_release",
+      label: "🚀 Ready for Release",
+      shortIcon: "🚀",
+      cls: "state-ready",
+      badgeCls: "badge-state-ready",
+      cardCls: "card-state-ready",
+    },
+  ];
+
+  function getReviewStateMeta(val) {
+    return REVIEW_STATES.find((s) => s.value === (val || "")) || REVIEW_STATES[0];
+  }
+
+  function recomputeAlbumReviewCounts(album) {
+    const tracks = album.tracks || [];
+    album.review_counts = {
+      bad: tracks.filter((t) => t.review_state === "bad").length,
+      good: tracks.filter((t) => t.review_state === "good").length,
+      perfect: tracks.filter((t) => t.review_state === "perfect").length,
+      ready_for_release: tracks.filter((t) => t.review_state === "ready_for_release").length,
+      with_notes: tracks.filter((t) => Boolean(t.review_notes)).length,
+    };
+  }
+
+  function createStateSelectEl(currentState, titleText, onChange) {
+    const sel = document.createElement("select");
+    const meta = getReviewStateMeta(currentState);
+    sel.className = `state-select ${meta.cls}`;
+    sel.title = titleText;
+    REVIEW_STATES.forEach((optInfo) => {
+      const o = document.createElement("option");
+      o.value = optInfo.value;
+      o.textContent = optInfo.label;
+      sel.appendChild(o);
+    });
+    sel.value = currentState || "";
+    sel.addEventListener("click", (ev) => ev.stopPropagation());
+    sel.addEventListener("mousedown", (ev) => ev.stopPropagation());
+    sel.addEventListener("keydown", (ev) => ev.stopPropagation());
+    sel.addEventListener("change", (ev) => {
+      ev.stopPropagation();
+      const nextMeta = getReviewStateMeta(sel.value);
+      sel.className = `state-select ${nextMeta.cls}`;
+      onChange(sel.value);
+    });
+    return sel;
+  }
+
+  function createInlineNoteEditor({ editorKey, initialText, placeholder, onSave, onClose }) {
+    const wrap = document.createElement("div");
+    wrap.className = "inline-note-editor";
+    wrap.addEventListener("click", (ev) => ev.stopPropagation());
+    wrap.addEventListener("keydown", (ev) => ev.stopPropagation());
+
+    const ta = document.createElement("textarea");
+    ta.rows = 2;
+    ta.dataset.editorKey = editorKey;
+    ta.placeholder = placeholder;
+    ta.value = state.noteDrafts[editorKey] !== undefined ? state.noteDrafts[editorKey] : initialText || "";
+    ta.addEventListener("input", () => {
+      state.noteDrafts[editorKey] = ta.value;
+    });
+
+    const footer = document.createElement("div");
+    footer.className = "inline-note-actions";
+
+    const hint = document.createElement("span");
+    hint.className = "hint";
+    hint.textContent = "Saved in album_review.json · Ctrl+Enter to save";
+
+    const btns = document.createElement("div");
+    btns.className = "inline-note-btns";
+
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "btn-secondary btn-compact";
+    clearBtn.textContent = "Clear";
+    clearBtn.addEventListener("click", async () => {
+      state.noteDrafts[editorKey] = "";
+      ta.value = "";
+      await onSave("");
+    });
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn-secondary btn-compact";
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.addEventListener("click", () => {
+      delete state.noteDrafts[editorKey];
+      onClose();
+    });
+
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "btn-primary btn-compact";
+    saveBtn.textContent = "Save Note";
+    saveBtn.addEventListener("click", async () => {
+      await onSave(ta.value);
+    });
+
+    ta.addEventListener("keydown", async (ev) => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+        ev.preventDefault();
+        await onSave(ta.value);
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        delete state.noteDrafts[editorKey];
+        onClose();
+      }
+    });
+
+    btns.append(clearBtn, cancelBtn, saveBtn);
+    footer.append(hint, btns);
+    wrap.append(ta, footer);
+    return wrap;
+  }
+
+  async function saveAlbumReview(albumId, patch) {
+    try {
+      const updated = await api(`/api/albums/${encodeURIComponent(albumId)}/review`, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      });
+      const alb = state.albums.find((a) => a.id === albumId);
+      if (alb) {
+        alb.review_state = updated.review_state || "";
+        alb.review_state_label = updated.review_state_label || "";
+        alb.review_notes = updated.review_notes || "";
+        alb.review_updated_at = updated.review_updated_at;
+      }
+      if (patch.notes !== undefined) {
+        const ek = `album:${albumId}`;
+        delete state.noteDrafts[ek];
+        state.openNoteEditors.delete(ek);
+      }
+      renderAlbumTabs();
+      renderAlbumList();
+      if (patch.state !== undefined) {
+        toast(
+          updated.review_state_label
+            ? `Marked album "${alb ? alb.title : albumId}" as ${updated.review_state_label}`
+            : `Cleared state on album "${alb ? alb.title : albumId}"`,
+          "ok"
+        );
+      } else if (patch.notes !== undefined) {
+        toast(updated.review_notes ? "Saved album update note" : "Cleared album note", "ok");
+      }
+      return updated;
+    } catch (err) {
+      toast(err.message, "error");
+      return null;
+    }
+  }
+
+  async function saveTrackReview(albumId, reviewKey, patch, trackTitle = "") {
+    try {
+      const updated = await api(
+        `/api/albums/${encodeURIComponent(albumId)}/tracks/${encodeURIComponent(reviewKey)}/review`,
+        {
+          method: "PATCH",
+          body: JSON.stringify(patch),
+        }
+      );
+      const alb = state.albums.find((a) => a.id === albumId);
+      if (alb) {
+        (alb.tracks || []).forEach((tr) => {
+          const tKey = tr.review_key || tr.txt_stem || tr.track_id;
+          if (tKey === updated.review_key || tKey === reviewKey) {
+            tr.review_state = updated.review_state || "";
+            tr.review_state_label = updated.review_state_label || "";
+            tr.review_notes = updated.review_notes || "";
+            tr.review_updated_at = updated.review_updated_at;
+          }
+        });
+        recomputeAlbumReviewCounts(alb);
+      }
+      if (state.modalSong && state.modalSong.album_id === albumId) {
+        const mKey = state.modalSong.review_key || state.modalSong.txt_stem || state.modalSong.track_id;
+        if (mKey === updated.review_key || mKey === reviewKey) {
+          state.modalSong.review_state = updated.review_state || "";
+          state.modalSong.review_notes = updated.review_notes || "";
+        }
+      }
+      if (patch.notes !== undefined) {
+        const ek = `track:${albumId}/${reviewKey}`;
+        delete state.noteDrafts[ek];
+        state.openNoteEditors.delete(ek);
+      }
+      renderAlbumList();
+      const dispName = trackTitle || reviewKey;
+      if (patch.state !== undefined && patch.notes === undefined) {
+        toast(
+          updated.review_state_label
+            ? `Marked "${dispName}" as ${updated.review_state_label}`
+            : `Cleared mark on "${dispName}"`,
+          "ok"
+        );
+      } else if (patch.notes !== undefined) {
+        toast(updated.review_notes ? `Saved update note for "${dispName}"` : `Cleared note for "${dispName}"`, "ok");
+      }
+      return updated;
+    } catch (err) {
+      toast(err.message, "error");
+      return null;
+    }
   }
 
   function getCounterpartAction(track) {
@@ -960,17 +1176,24 @@
 
     state.albums.forEach((album) => {
       const isDraftOnly = (album.audio_track_count ?? album.track_count) === 0;
+      const albStateMeta = getReviewStateMeta(album.review_state);
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className =
         "album-tab" +
         (state.selectedAlbumId === album.id ? " active" : "") +
         (isDraftOnly ? " album-tab-draft" : "");
+      const stateIconPrefix = albStateMeta.shortIcon ? `${albStateMeta.shortIcon} ` : "";
       btn.innerHTML = `<span class="album-tab-name"></span><span class="album-tab-count mono">${album.track_count}</span>`;
-      btn.querySelector(".album-tab-name").textContent = album.title;
-      btn.title = isDraftOnly
-        ? `${album.title} — ${album.artist}\nDraft album (${album.track_count} prompts ready to generate)`
-        : `${album.title} — ${album.artist}\nGenerated: ${fmtTimestamp(album.generated_at, true)} (${album.track_count} tracks)`;
+      btn.querySelector(".album-tab-name").textContent = `${stateIconPrefix}${album.title}`;
+      const stateLine = albStateMeta.value ? `\nState: ${albStateMeta.label}` : "";
+      const noteLine = album.review_notes ? `\nNote: ${album.review_notes}` : "";
+      btn.title =
+        (isDraftOnly
+          ? `${album.title} — ${album.artist}\nDraft album (${album.track_count} prompts ready to generate)`
+          : `${album.title} — ${album.artist}\nGenerated: ${fmtTimestamp(album.generated_at, true)} (${album.track_count} tracks)`) +
+        stateLine +
+        noteLine;
       btn.addEventListener("click", () => {
         state.selectedAlbumId = album.id;
         state.collapsedAlbums.delete(album.id);
@@ -984,18 +1207,21 @@
 
   function getFilteredAlbumGroups() {
     const q = $("searchLibrary").value.trim().toLowerCase();
+    const sf = ($("filterReviewState") && $("filterReviewState").value) || state.selectedStateFilter || "all";
     const groups = [];
     state.albums.forEach((album) => {
       if (state.selectedAlbumId !== "all" && album.id !== state.selectedAlbumId) return;
-      const albumMatches =
+      const albumMatchesQuery =
         !q ||
         (album.title || "").toLowerCase().includes(q) ||
         (album.artist || "").toLowerCase().includes(q) ||
         (album.concept || "").toLowerCase().includes(q) ||
-        (album.languages || "").toLowerCase().includes(q);
+        (album.languages || "").toLowerCase().includes(q) ||
+        (album.review_notes || "").toLowerCase().includes(q) ||
+        (album.review_state_label || "").toLowerCase().includes(q);
 
-      const tracks = (album.tracks || []).filter((t) => {
-        if (albumMatches) return true;
+      const queryFiltered = (album.tracks || []).filter((t) => {
+        if (albumMatchesQuery) return true;
         return (
           (t.title || "").toLowerCase().includes(q) ||
           (t.style || "").toLowerCase().includes(q) ||
@@ -1003,9 +1229,22 @@
           (t.mood || "").toLowerCase().includes(q) ||
           (t.key || "").toLowerCase().includes(q) ||
           (t.bpm || "").toLowerCase().includes(q) ||
-          (t.language || "").toLowerCase().includes(q)
+          (t.language || "").toLowerCase().includes(q) ||
+          (t.review_notes || "").toLowerCase().includes(q) ||
+          (t.review_state_label || "").toLowerCase().includes(q)
         );
       });
+
+      let tracks = queryFiltered;
+      if (sf === "has_notes") {
+        const withNotes = queryFiltered.filter((t) => Boolean(t.review_notes));
+        tracks = withNotes.length > 0 ? withNotes : album.review_notes ? queryFiltered : [];
+      } else if (sf === "unmarked") {
+        tracks = queryFiltered.filter((t) => !t.review_state);
+      } else if (sf !== "all") {
+        const stateMatched = queryFiltered.filter((t) => t.review_state === sf);
+        tracks = stateMatched.length > 0 ? stateMatched : album.review_state === sf ? queryFiltered : [];
+      }
 
       if (tracks.length > 0) {
         groups.push({ album, tracks });
@@ -1048,6 +1287,10 @@
 
     const groups = getFilteredAlbumGroups();
     const list = $("songList");
+    const activeEl = document.activeElement;
+    const focusedEditorKey = activeEl && activeEl.dataset ? activeEl.dataset.editorKey || null : null;
+    const focusedSelStart = focusedEditorKey && typeof activeEl.selectionStart === "number" ? activeEl.selectionStart : null;
+    const focusedSelEnd = focusedEditorKey && typeof activeEl.selectionEnd === "number" ? activeEl.selectionEnd : null;
 
     if (!groups.length) {
       list.innerHTML = `
@@ -1122,14 +1365,33 @@
         ? `<span class="badge mono" title="Available platform renders in this album">${platCounts.join(" · ")}</span>`
         : "";
 
+      const rc = album.review_counts || {};
+      const rcBits = [];
+      if (rc.ready_for_release > 0) rcBits.push(`🚀 ${rc.ready_for_release}`);
+      if (rc.perfect > 0) rcBits.push(`★ ${rc.perfect}`);
+      if (rc.good > 0) rcBits.push(`✓ ${rc.good}`);
+      if (rc.bad > 0) rcBits.push(`✕ ${rc.bad}`);
+      const reviewSummaryHtml = rcBits.length
+        ? `<span class="badge mono" title="Marked songs in this album">${rcBits.join(" · ")}</span>`
+        : "";
+      const albStateMeta = getReviewStateMeta(album.review_state);
+      const albStateBadgeHtml = albStateMeta.value
+        ? `<span class="badge ${albStateMeta.badgeCls}">${albStateMeta.label}</span>`
+        : "";
+
+      const albumEditorKey = `album:${album.id}`;
+      const isAlbumNoteOpen = state.openNoteEditors.has(albumEditorKey);
+
       const headerMeta = document.createElement("div");
       headerMeta.className = "album-header-meta";
       headerMeta.innerHTML = `
         <div class="album-title-row">
           <span class="album-chevron" aria-hidden="true">${isCollapsed ? "▸" : "▾"}</span>
           <span class="album-title"></span>
+          ${albStateBadgeHtml}
           <span class="${countBadgeClass}">${countBadgeText}</span>
           ${platSummaryHtml}
+          ${reviewSummaryHtml}
           <span class="timestamp-pill mono" title=""></span>
         </div>
         <div class="album-sub muted"></div>
@@ -1142,6 +1404,20 @@
       headerMeta.querySelector(".album-sub").textContent = `${album.artist} · albums/${album.id}${langSuffix}`;
       if (album.concept) {
         headerMeta.querySelector(".album-concept").textContent = album.concept;
+      }
+      if (album.review_notes && !isAlbumNoteOpen) {
+        const albNoteEl = document.createElement("div");
+        albNoteEl.className = "review-note-banner album-note-banner";
+        albNoteEl.title = "Click to edit album update notes";
+        albNoteEl.textContent = `📝 Album note: ${album.review_notes}`;
+        albNoteEl.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          state.openNoteEditors.add(albumEditorKey);
+          renderAlbumList();
+          const ta = list.querySelector(`textarea[data-editor-key="${CSS.escape(albumEditorKey)}"]`);
+          if (ta) ta.focus();
+        });
+        headerMeta.appendChild(albNoteEl);
       }
 
       const headerActions = document.createElement("div");
@@ -1165,7 +1441,35 @@
       const modelsReadyNow = Boolean(state.models && state.models.ready);
       const hostPlatNow = getHostPlatformTag();
 
-      headerActions.appendChild(collapseBtn);
+      const albStateSelect = createStateSelectEl(
+        album.review_state || "",
+        `Set mark / state for album "${album.title}"`,
+        (val) => saveAlbumReview(album.id, { state: val })
+      );
+
+      const albNoteBtn = document.createElement("button");
+      albNoteBtn.type = "button";
+      albNoteBtn.className =
+        "btn-secondary btn-compact btn-note-toggle" + (album.review_notes ? " has-note" : "");
+      albNoteBtn.textContent = album.review_notes ? "📝 Note*" : "📝 Note";
+      albNoteBtn.title = album.review_notes
+        ? `Edit album update note:\n${album.review_notes}`
+        : `Add update notes for album "${album.title}"`;
+      albNoteBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (state.openNoteEditors.has(albumEditorKey)) {
+          delete state.noteDrafts[albumEditorKey];
+          state.openNoteEditors.delete(albumEditorKey);
+          renderAlbumList();
+        } else {
+          state.openNoteEditors.add(albumEditorKey);
+          renderAlbumList();
+          const ta = list.querySelector(`textarea[data-editor-key="${CSS.escape(albumEditorKey)}"]`);
+          if (ta) ta.focus();
+        }
+      });
+
+      headerActions.append(albStateSelect, albNoteBtn, collapseBtn);
 
       if (albumMissingCount > 0) {
         const genAlbBtn = document.createElement("button");
@@ -1217,6 +1521,21 @@
       header.append(headerMeta, headerActions);
       section.appendChild(header);
 
+      if (isAlbumNoteOpen) {
+        const albEditor = createInlineNoteEditor({
+          editorKey: albumEditorKey,
+          initialText: album.review_notes || "",
+          placeholder: `Add update notes for album "${album.title}" (concept, mix, vocal direction, tracks to redo)...`,
+          onSave: (txt) => saveAlbumReview(album.id, { notes: txt }),
+          onClose: () => {
+            state.openNoteEditors.delete(albumEditorKey);
+            renderAlbumList();
+          },
+        });
+        albEditor.classList.add("album-note-editor");
+        section.appendChild(albEditor);
+      }
+
       if (!isCollapsed) {
         const tracksWrap = document.createElement("div");
         tracksWrap.className = "album-tracks";
@@ -1233,8 +1552,17 @@
             (state.currentTrack.id === trackKey || state.currentTrack.groupKey === gkey);
           const isPlaying = isGroupCurrent && !audioEl.paused;
 
+          const reviewKey = track.review_key || track.txt_stem || track.track_id;
+          const trackEditorKey = `track:${track.album_id}/${reviewKey}`;
+          const isTrackNoteOpen = state.openNoteEditors.has(trackEditorKey);
+          const trStateMeta = getReviewStateMeta(track.review_state);
+
           const card = document.createElement("div");
-          card.className = "song-card" + (isGroupCurrent ? " playing" : "") + (!hasAudio ? " draft-card" : "");
+          card.className =
+            "song-card" +
+            (isGroupCurrent ? " playing" : "") +
+            (!hasAudio ? " draft-card" : "") +
+            (trStateMeta.cardCls ? ` ${trStateMeta.cardCls}` : "");
           card.dataset.trackKey = trackKey;
 
           const playSpecificVersion = (verKey) => {
@@ -1377,8 +1705,62 @@
             info.appendChild(verRow);
           }
 
+          if (track.review_notes && !isTrackNoteOpen) {
+            const noteBanner = document.createElement("div");
+            noteBanner.className = "review-note-banner";
+            noteBanner.title = "Click to edit song update notes";
+            noteBanner.textContent = `📝 ${track.review_notes}`;
+            noteBanner.addEventListener("click", () => {
+              state.openNoteEditors.add(trackEditorKey);
+              renderAlbumList();
+              const ta = list.querySelector(`textarea[data-editor-key="${CSS.escape(trackEditorKey)}"]`);
+              if (ta) ta.focus();
+            });
+            info.appendChild(noteBanner);
+          }
+
+          if (isTrackNoteOpen) {
+            const trEditor = createInlineNoteEditor({
+              editorKey: trackEditorKey,
+              initialText: track.review_notes || "",
+              placeholder: `Add update notes for "${track.title}" (lyrics wording, rhythm, vocal style, solo, steps)...`,
+              onSave: (txt) => saveTrackReview(track.album_id, reviewKey, { notes: txt }, track.title),
+              onClose: () => {
+                state.openNoteEditors.delete(trackEditorKey);
+                renderAlbumList();
+              },
+            });
+            info.appendChild(trEditor);
+          }
+
           const actions = document.createElement("div");
           actions.className = "song-actions";
+
+          const trStateSelect = createStateSelectEl(
+            track.review_state || "",
+            `Set mark / state for "${track.title}"`,
+            (val) => saveTrackReview(track.album_id, reviewKey, { state: val }, track.title)
+          );
+
+          const trNoteBtn = document.createElement("button");
+          trNoteBtn.type = "button";
+          trNoteBtn.className = "btn-icon btn-note-icon" + (track.review_notes ? " has-note" : "");
+          trNoteBtn.textContent = "📝";
+          trNoteBtn.title = track.review_notes
+            ? `Edit update notes:\n${track.review_notes}`
+            : `Add update notes for "${track.title}"`;
+          trNoteBtn.addEventListener("click", () => {
+            if (state.openNoteEditors.has(trackEditorKey)) {
+              delete state.noteDrafts[trackEditorKey];
+              state.openNoteEditors.delete(trackEditorKey);
+              renderAlbumList();
+            } else {
+              state.openNoteEditors.add(trackEditorKey);
+              renderAlbumList();
+              const ta = list.querySelector(`textarea[data-editor-key="${CSS.escape(trackEditorKey)}"]`);
+              if (ta) ta.focus();
+            }
+          });
 
           const inspectBtn = document.createElement("button");
           inspectBtn.type = "button";
@@ -1402,7 +1784,7 @@
             dlLink.download = `${track.album_id}-${activeVer.track_id}`;
             dlLink.title = `Download ${activeVer.label} (${activeVer.format})`;
             dlLink.textContent = "↓";
-            actions.append(loadBtn, inspectBtn, dlLink);
+            actions.append(trStateSelect, trNoteBtn, loadBtn, inspectBtn, dlLink);
           } else {
             const loadBtn = document.createElement("button");
             loadBtn.type = "button";
@@ -1410,7 +1792,7 @@
             loadBtn.title = `Load lyrics & style into Create tab (generates _${getHostPlatformTag()})`;
             loadBtn.textContent = loadLabel;
             loadBtn.addEventListener("click", () => loadAlbumTrackIntoStudio(track, false));
-            actions.append(loadBtn, inspectBtn);
+            actions.append(trStateSelect, trNoteBtn, loadBtn, inspectBtn);
           }
 
           card.append(playBtn, info, actions);
@@ -1421,6 +1803,18 @@
       }
       list.appendChild(section);
     });
+
+    if (focusedEditorKey) {
+      const restored = list.querySelector(`textarea[data-editor-key="${CSS.escape(focusedEditorKey)}"]`);
+      if (restored) {
+        restored.focus();
+        if (focusedSelStart !== null && focusedSelEnd !== null) {
+          try {
+            restored.setSelectionRange(focusedSelStart, focusedSelEnd);
+          } catch (_) {}
+        }
+      }
+    }
   }
 
   // --- Audio Analysis & Transcription ---
@@ -1901,6 +2295,14 @@
       };
 
       applyModalVersion(currentVerKey);
+      const modalStateSel = $("modalStateSelect");
+      const modalNotesIn = $("modalNotesInput");
+      if (modalStateSel && modalNotesIn) {
+        const curState = detail.review_state || "";
+        modalStateSel.value = curState;
+        modalStateSel.className = `state-select ${getReviewStateMeta(curState).cls}`;
+        modalNotesIn.value = detail.review_notes || "";
+      }
       $("detailModal").classList.remove("hidden");
     } catch (err) {
       toast(err.message, "error");
@@ -2166,6 +2568,9 @@
       const payload = JSON.parse(e.data);
       refreshAnalyses(payload.analysis_id || null);
     });
+    es.addEventListener("albums_updated", () => {
+      refreshAlbums();
+    });
     es.onerror = () => {
       es.close();
       setTimeout(connectEvents, 3000);
@@ -2300,6 +2705,12 @@
   $("topPInput").addEventListener("input", (e) => ($("topPVal").textContent = e.target.value));
   $("repInput").addEventListener("input", (e) => ($("repVal").textContent = e.target.value));
   $("searchLibrary").addEventListener("input", renderAlbumList);
+  if ($("filterReviewState")) {
+    $("filterReviewState").addEventListener("change", (e) => {
+      state.selectedStateFilter = e.target.value || "all";
+      renderAlbumList();
+    });
+  }
   $("toggleAllAlbumsBtn").addEventListener("click", () => {
     const allCollapsed = state.albums.length > 0 && state.albums.every((a) => state.collapsedAlbums.has(a.id));
     if (allCollapsed) {
@@ -2396,6 +2807,31 @@
     $("detailModal").classList.add("hidden");
     loadAlbumTrackIntoStudio(s, false);
   });
+  if ($("modalStateSelect")) {
+    $("modalStateSelect").addEventListener("change", async (e) => {
+      if (!state.modalSong) return;
+      const s = state.modalSong;
+      const val = e.target.value;
+      $("modalStateSelect").className = `state-select ${getReviewStateMeta(val).cls}`;
+      const rKey = s.review_key || s.txt_stem || s.track_id;
+      await saveTrackReview(s.album_id, rKey, { state: val }, s.title);
+    });
+  }
+  if ($("modalSaveNotesBtn") && $("modalNotesInput")) {
+    const submitModalNotes = async () => {
+      if (!state.modalSong) return;
+      const s = state.modalSong;
+      const rKey = s.review_key || s.txt_stem || s.track_id;
+      await saveTrackReview(s.album_id, rKey, { notes: $("modalNotesInput").value }, s.title);
+    };
+    $("modalSaveNotesBtn").addEventListener("click", submitModalNotes);
+    $("modalNotesInput").addEventListener("keydown", (ev) => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+        ev.preventDefault();
+        submitModalNotes();
+      }
+    });
+  }
 
   // --- Bootstrap ---
   async function init() {
