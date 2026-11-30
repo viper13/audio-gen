@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from .albums import (
     build_counterpart_generation_payload,
     collect_missing_album_jobs,
+    collect_truncated_album_jobs,
     delete_album_track,
     delete_entire_album,
     get_album_track_detail,
@@ -123,6 +124,14 @@ class CounterpartGenerateRequest(BaseModel):
 
 class BatchGenerateMissingRequest(BaseModel):
     album_id: str | None = Field(default=None, max_length=120)
+    precision: Literal["8bit", "bf16", "4bit", "fp8"] | None = None
+
+
+class BatchRegenerateTruncatedRequest(BaseModel):
+    album_id: str | None = Field(default=None, max_length=120)
+    exclude_albums: list[str] = Field(default_factory=lambda: ["final", "good"])
+    fresh_from_txt: bool = True
+    max_tokens: int = Field(default=9000, ge=200, le=9000)
     precision: Literal["8bit", "bf16", "4bit", "fp8"] | None = None
 
 
@@ -345,6 +354,93 @@ async def api_albums_generate_missing(req: BatchGenerateMissingRequest) -> dict:
         "queued_count": len(queue_items),
         "platform": PLATFORM_TAG,
         "album_id": req.album_id or None,
+        "tracks": [
+            {
+                "album_id": j["album_id"],
+                "album_title": j["album_title"],
+                "track_stem": j["track_stem"],
+                "title": j["title"],
+                "mode": j["mode"],
+            }
+            for j in jobs
+        ],
+    }
+
+
+@app.post("/api/albums/regenerate-truncated")
+async def api_albums_regenerate_truncated(req: BatchRegenerateTruncatedRequest) -> dict:
+    if analysis_manager.is_running():
+        raise HTTPException(
+            status_code=409,
+            detail="An audio analysis job is currently using the GPU. Wait for it to finish or cancel it first.",
+        )
+
+    jobs = collect_truncated_album_jobs(
+        albums_dir=ALBUMS_DIR,
+        album_id=req.album_id or None,
+        exclude_albums=req.exclude_albums,
+        target_platform=PLATFORM_TAG,
+        fresh_from_txt=req.fresh_from_txt,
+        max_tokens=req.max_tokens,
+    )
+    if not jobs:
+        scope = f"album '{req.album_id}'" if req.album_id else "selected albums"
+        raise HTTPException(
+            status_code=400,
+            detail=f"No truncated _{PLATFORM_TAG} tracks found in {scope}.",
+        )
+
+    valid_torch = {"bf16", "fp8"}
+    valid_mlx = {"8bit", "bf16", "4bit"}
+    if BACKEND == "torch":
+        precision = req.precision if req.precision in valid_torch else "bf16"
+    else:
+        precision = req.precision if req.precision in valid_mlx else "8bit"
+
+    queue_items = [
+        {
+            "params": GenerateParams(
+                title=j["title"],
+                style=j["style"],
+                lyrics=j["lyrics"],
+                cot=j["cot"],
+                precision=precision,
+                ode_steps=j["ode_steps"],
+                max_tokens=j["max_tokens"],
+                min_tokens=j["min_tokens"],
+                seed=j["seed"],
+                instrumental=j["instrumental"],
+                abc=j["abc"],
+                temperature=j["temperature"],
+                top_p=j["top_p"],
+                top_k=j["top_k"],
+                repetition_penalty=j["repetition_penalty"],
+                cfg_scale=j["cfg_scale"],
+                album_id=j["album_id"],
+                track_stem=j["track_stem"],
+                platform_tag=PLATFORM_TAG,
+            ),
+            "album_title": j["album_title"],
+            "mode": j["mode"],
+        }
+        for j in jobs
+    ]
+
+    try:
+        snap = gen_manager.start_batch(queue_items, album_filter=req.album_id or None)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {
+        "job": snap,
+        "queued_count": len(queue_items),
+        "platform": PLATFORM_TAG,
+        "album_id": req.album_id or None,
+        "excluded_albums": req.exclude_albums,
+        "fresh_from_txt": req.fresh_from_txt,
+        "max_tokens": req.max_tokens,
         "tracks": [
             {
                 "album_id": j["album_id"],

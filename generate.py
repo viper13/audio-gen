@@ -9,7 +9,7 @@ import sys
 
 os.environ.setdefault("MLX_ENABLE_TF32", "0")
 
-from studio.albums import _parse_track_txt, collect_missing_album_jobs
+from studio.albums import _parse_track_txt, collect_missing_album_jobs, collect_truncated_album_jobs
 from studio.config import (
     ALBUMS_DIR,
     BACKEND,
@@ -43,6 +43,8 @@ def main() -> int:
     parser.add_argument("--album", default=None, help="Optional album folder inside albums/ to export <stem>_<mac|win>.mp3")
     parser.add_argument("--stem", default=None, help="Optional base filename stem inside the album folder")
     parser.add_argument("--all-missing", action="store_true", help="Sequentially generate all tracks not yet generated for this platform")
+    parser.add_argument("--regenerate-truncated", action="store_true", help="Sequentially regenerate all truncated tracks for this platform (excluding final & good by default)")
+    parser.add_argument("--exclude-albums", default="final,good", help="Comma-separated album folders to skip with --regenerate-truncated")
     parser.add_argument("--platform", choices=("mac", "win", "linux"), default=PLATFORM_TAG, help="Platform output suffix (default: auto-detected)")
     args = parser.parse_args()
 
@@ -55,12 +57,27 @@ def main() -> int:
         )
         return 1
 
-    if args.all_missing:
-        jobs = collect_missing_album_jobs(ALBUMS_DIR, album_id=args.album, target_platform=args.platform)
-        if not jobs:
-            print(f"All tracks are already generated for _{args.platform}.")
-            return 0
-        print(f"Queued {len(jobs)} ungenerated track(s) for _{args.platform}...")
+    if args.all_missing or args.regenerate_truncated:
+        if args.regenerate_truncated:
+            excl = [s.strip() for s in (args.exclude_albums or "").split(",") if s.strip()]
+            jobs = collect_truncated_album_jobs(
+                ALBUMS_DIR,
+                album_id=args.album,
+                exclude_albums=excl,
+                target_platform=args.platform,
+                fresh_from_txt=True,
+                max_tokens=args.max_tokens or 9000,
+            )
+            if not jobs:
+                print(f"No truncated _{args.platform} tracks found to regenerate.")
+                return 0
+            print(f"Queued {len(jobs)} truncated track(s) for fresh _{args.platform} regeneration (max_tokens={args.max_tokens or 9000})...")
+        else:
+            jobs = collect_missing_album_jobs(ALBUMS_DIR, album_id=args.album, target_platform=args.platform)
+            if not jobs:
+                print(f"All tracks are already generated for _{args.platform}.")
+                return 0
+            print(f"Queued {len(jobs)} ungenerated track(s) for _{args.platform}...")
         queue_items = [
             {
                 "params": GenerateParams(

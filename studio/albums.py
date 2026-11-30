@@ -1244,6 +1244,141 @@ def collect_missing_album_jobs(
     return jobs
 
 
+def collect_truncated_album_jobs(
+    albums_dir: Path = ALBUMS_DIR,
+    album_id: str | None = None,
+    exclude_albums: set[str] | list[str] | tuple[str, ...] | None = ("final", "good"),
+    target_platform: str = PLATFORM_TAG,
+    fresh_from_txt: bool = True,
+    max_tokens: int = 9000,
+) -> list[dict[str, Any]]:
+    """Collect tracks on `target_platform` whose audio was truncated at their previous max_tokens cap."""
+    if not albums_dir.is_dir():
+        return []
+    base = albums_dir.resolve()
+    excluded = {str(x).strip().lower() for x in (exclude_albums or ()) if str(x).strip()}
+
+    if album_id:
+        if not _is_safe_segment(album_id) or album_id.strip().lower() in excluded:
+            return []
+        cand = (base / album_id).resolve()
+        if cand.parent != base or not cand.is_dir():
+            return []
+        album_dirs = [cand]
+    else:
+        album_dirs = sorted(
+            (
+                p
+                for p in base.iterdir()
+                if p.is_dir() and not p.name.startswith(".") and p.name.lower() not in excluded
+            ),
+            key=lambda p: p.name.lower(),
+        )
+
+    eff_max_tokens = max(200, min(9000, int(max_tokens)))
+    jobs: list[dict[str, Any]] = []
+
+    for adir in album_dirs:
+        album_data = _scan_album_dir(adir, include_full_detail=True)
+        if album_data is None:
+            continue
+
+        alb_id = album_data["id"]
+        alb_title = album_data["title"]
+        ordered_tracks = sorted(
+            album_data["tracks"],
+            key=lambda t: (
+                t.get("track_num") if t.get("track_num") is not None else 9999,
+                str(t.get("txt_stem") or t.get("track_id") or "").lower(),
+            ),
+        )
+
+        for track in ordered_tracks:
+            if not track.get("has_audio", True):
+                continue
+            versions = track.get("versions") or {}
+            ver = versions.get(target_platform)
+            if ver is None or not ver.get("truncated"):
+                continue
+
+            ver_track_id = ver["track_id"]
+            sidecar = _read_version_sidecar(adir, Path(ver_track_id).stem)
+            track_stem = track.get("txt_stem") or _split_platform_suffix(Path(ver_track_id).stem)[0]
+            base_title = track.get("base_title") or track.get("title") or track_stem
+            tnum = track.get("track_num")
+            full_title = (
+                f"{tnum:02d} — {base_title}"
+                if tnum is not None and not re.match(r"^\d+\s*[—–\-:]", base_title)
+                else base_title
+            )[:120]
+
+            if fresh_from_txt:
+                style = (track.get("style") or track.get("genre") or sidecar.get("style") or "").strip()
+                lyrics = track.get("lyrics") if track.get("lyrics") else (sidecar.get("lyrics") or "")
+                instrumental = bool(track.get("instrumental", sidecar.get("instrumental", False)))
+                if not style or (not instrumental and not lyrics.strip()):
+                    continue
+                raw_cot = str(track.get("cot") or ver.get("cot") or "melody").lower()
+                cot = raw_cot if raw_cot in {"full", "melody", "off"} else "melody"
+                ode_steps = max(1, min(64, int(track.get("ode_steps") or ver.get("ode_steps") or 32)))
+                jobs.append(
+                    {
+                        "mode": "regen_fresh",
+                        "album_id": alb_id,
+                        "album_title": alb_title,
+                        "track_stem": track_stem,
+                        "source_platform": target_platform,
+                        "title": full_title,
+                        "style": style,
+                        "lyrics": lyrics,
+                        "cot": cot,
+                        "abc": None,
+                        "seed": None,
+                        "ode_steps": ode_steps,
+                        "max_tokens": eff_max_tokens,
+                        "min_tokens": min(200, eff_max_tokens),
+                        "instrumental": instrumental,
+                        "temperature": 1.0,
+                        "top_p": 0.95,
+                        "top_k": 100,
+                        "repetition_penalty": 1.2,
+                        "cfg_scale": None,
+                    }
+                )
+            else:
+                cp = build_counterpart_generation_payload(alb_id, ver_track_id, albums_dir=base)
+                if cp is None or not cp.get("style"):
+                    continue
+                if not cp.get("instrumental") and not (cp.get("lyrics") or "").strip():
+                    continue
+                jobs.append(
+                    {
+                        "mode": "regen_abc",
+                        "album_id": alb_id,
+                        "album_title": alb_title,
+                        "track_stem": cp["track_stem"],
+                        "source_platform": target_platform,
+                        "title": cp["title"],
+                        "style": cp["style"],
+                        "lyrics": cp["lyrics"],
+                        "cot": cp["cot"],
+                        "abc": cp["abc"],
+                        "seed": cp["seed"],
+                        "ode_steps": cp["ode_steps"],
+                        "max_tokens": max(cp["max_tokens"], eff_max_tokens),
+                        "min_tokens": cp["min_tokens"],
+                        "instrumental": cp["instrumental"],
+                        "temperature": cp["temperature"],
+                        "top_p": cp["top_p"],
+                        "top_k": cp["top_k"],
+                        "repetition_penalty": cp["repetition_penalty"],
+                        "cfg_scale": cp["cfg_scale"],
+                    }
+                )
+
+    return jobs
+
+
 CURATED_ALBUM_DEFAULTS: dict[str, tuple[str, str]] = {
     "final": ("Final", "Фінальні відібрані версії треків."),
     "good": ("Good", "Підбірка вдалих треків та цікавих експериментів для збереження й подальшої модифікації."),

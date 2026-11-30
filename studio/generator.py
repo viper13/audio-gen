@@ -105,25 +105,30 @@ def _export_song_to_album(
     audio_dest: Path
     if ffmpeg_bin:
         audio_dest = album_dir / f"{suffixed_stem}.mp3"
-        subprocess.run(
-            [
-                ffmpeg_bin,
-                "-y",
-                "-loglevel",
-                "error",
-                "-i",
-                str(flac_path),
-                "-vn",
-                "-ar",
-                "48000",
-                "-ac",
-                "2",
-                "-b:a",
-                "320k",
-                str(audio_dest),
-            ],
-            check=True,
-        )
+        tmp_mp3 = album_dir / f".{suffixed_stem}.{os.getpid()}.tmp.mp3"
+        try:
+            subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    str(flac_path),
+                    "-vn",
+                    "-ar",
+                    "48000",
+                    "-ac",
+                    "2",
+                    "-b:a",
+                    "320k",
+                    str(tmp_mp3),
+                ],
+                check=True,
+            )
+            os.replace(tmp_mp3, audio_dest)
+        finally:
+            tmp_mp3.unlink(missing_ok=True)
     else:
         audio_dest = album_dir / f"{suffixed_stem}.flac"
         shutil.copy2(flac_path, audio_dest)
@@ -131,6 +136,8 @@ def _export_song_to_album(
     abc_dest = album_dir / f"{suffixed_stem}.abc"
     if score_path.is_file() and score_path.stat().st_size > 0:
         shutil.copy2(score_path, abc_dest)
+    elif abc_dest.is_file():
+        abc_dest.unlink(missing_ok=True)
 
     sidecar_dest = album_dir / f"{suffixed_stem}.json"
     sidecar_payload = {
