@@ -534,6 +534,8 @@ def _infer_cot_for_abc(abc_text: str | None, preferred_cot: str = "melody") -> s
 
 
 def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[str, Any] | None:
+    if album_dir.name.lower() in {"artists"}:
+        return None
     audio_files = [
         p for p in album_dir.iterdir()
         if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in AUDIO_MIME_TYPES
