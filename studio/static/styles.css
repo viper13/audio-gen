@@ -2206,3 +2206,423 @@ input[type="range"] {
   background: rgba(239, 68, 68, 0.16);
   color: #fecaca;
 }
+
+/* ============================================================
+   Release View, Artist Showcase, Loop Controls & DistroKid Kit
+   ============================================================ */
+.workspace.workspace-release {
+  max-width: 1440px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.release-content {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.release-hero-card {
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr);
+  gap: 22px;
+  padding: 20px;
+  border-radius: var(--radius-lg);
+  background:
+    radial-gradient(600px 300px at 0% 0%, rgba(245, 158, 11, 0.15), transparent 70%),
+    radial-gradient(500px 260px at 100% 0%, rgba(16, 185, 129, 0.1), transparent 70%),
+    var(--bg-elevated);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.32);
+}
+
+@media (max-width: 860px) {
+  .release-hero-card {
+    grid-template-columns: 1fr;
+  }
+}
+
+.release-artwork-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.release-artwork-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--bg-input);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  display: grid;
+  place-items: center;
+}
+
+.release-artwork-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.release-artwork-fallback {
+  font-size: 46px;
+  color: var(--accent);
+}
+
+.release-artwork-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+
+.release-hero-body {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.release-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #fde68a;
+}
+
+.release-hero-title {
+  margin: 4px 0 2px;
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+  color: #fff;
+}
+
+.release-hero-artist {
+  font-size: 16px;
+  font-weight: 700;
+  color: #fde68a;
+}
+
+.release-hero-concept {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: #cfd5e3;
+  line-height: 1.55;
+}
+
+.release-play-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.btn-loop-album {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 15px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(16, 185, 129, 0.55);
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.22), rgba(56, 189, 248, 0.18));
+  color: #a7f3d0;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.btn-loop-album:hover {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.34), rgba(56, 189, 248, 0.28));
+  border-color: rgba(16, 185, 129, 0.85);
+  color: #ecfdf5;
+  transform: translateY(-1px);
+}
+
+.btn-loop-album.active {
+  background: linear-gradient(135deg, #10b981, #0ea5e9);
+  border-color: #34d399;
+  color: #06130e;
+  box-shadow: 0 6px 20px rgba(16, 185, 129, 0.34);
+}
+
+.btn-pill.loop-album {
+  background: rgba(16, 185, 129, 0.2);
+  border-color: rgba(16, 185, 129, 0.65);
+  color: #a7f3d0;
+}
+
+.btn-pill.loop-track {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: var(--accent);
+  color: #fde68a;
+}
+
+/* DistroKid Upload Information Sheet */
+.dk-sheet {
+  border-radius: var(--radius-lg);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.06), rgba(17, 20, 28, 0.92) 160px);
+  overflow: hidden;
+}
+
+.dk-sheet-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  user-select: none;
+}
+
+.dk-sheet.collapsed .dk-sheet-header {
+  border-bottom-color: transparent;
+}
+
+.dk-sheet.collapsed .dk-sheet-body {
+  display: none;
+}
+
+.dk-sheet-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 14.5px;
+  color: #e0f2fe;
+}
+
+.dk-sheet-body {
+  padding: 16px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.dk-tip-banner {
+  padding: 10px 13px;
+  border-radius: var(--radius-sm);
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+  color: #fde68a;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.dk-fields-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(235px, 1fr));
+  gap: 10px;
+}
+
+.dk-field-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+}
+
+.dk-field-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dk-field-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.dk-field-value {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.dk-field-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.dk-copy-mini {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  background: rgba(56, 189, 248, 0.12);
+  color: #bae6fd;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s;
+}
+
+.dk-copy-mini:hover {
+  background: rgba(56, 189, 248, 0.26);
+  border-color: rgba(56, 189, 248, 0.72);
+  color: #fff;
+}
+
+.dk-bio-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 10px;
+}
+
+.dk-bio-box {
+  padding: 11px 13px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dk-bio-text {
+  margin: 0;
+  font-size: 12px;
+  color: #cfd5e3;
+  line-height: 1.5;
+}
+
+.dk-art-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Release Tracklist Tier Dividers & Per-Track DistroKid Strip */
+.release-tier-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.release-tier-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-strong);
+}
+
+.release-tier-header.tier-perfect {
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.14), rgba(255, 255, 255, 0.02));
+  border-color: rgba(245, 158, 11, 0.42);
+}
+
+.release-tier-header.tier-good {
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.13), rgba(255, 255, 255, 0.02));
+  border-color: rgba(56, 189, 248, 0.38);
+}
+
+.release-tier-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 13.5px;
+}
+
+.release-track-num {
+  min-width: 34px;
+  text-align: center;
+  font-size: 12.5px;
+  font-weight: 800;
+  padding: 4px 7px;
+  border-radius: 7px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.34);
+  color: #fde68a;
+  flex-shrink: 0;
+}
+
+.song-card.card-state-good .release-track-num {
+  background: rgba(56, 189, 248, 0.15);
+  border-color: rgba(56, 189, 248, 0.38);
+  color: #bae6fd;
+}
+
+.dk-track-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.08);
+}
+
+.dk-track-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #7dd3fc;
+  margin-right: 2px;
+}
+
+.btn-dk-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  background: rgba(56, 189, 248, 0.1);
+  color: #bae6fd;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: all 0.14s;
+}
+
+.btn-dk-chip:hover {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: rgba(56, 189, 248, 0.65);
+  color: #fff;
+}
+
+.btn-dk-chip.dk-audio-dl {
+  border-color: rgba(16, 185, 129, 0.44);
+  background: rgba(16, 185, 129, 0.12);
+  color: #a7f3d0;
+}
+
+.btn-dk-chip.dk-audio-dl:hover {
+  background: rgba(16, 185, 129, 0.24);
+  border-color: rgba(16, 185, 129, 0.75);
+  color: #ecfdf5;
+}

@@ -21,6 +21,21 @@ AUDIO_MIME_TYPES: dict[str, str] = {
     ".opus": "audio/opus",
 }
 
+IMAGE_MIME_TYPES: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+
+_MARK_SORT_PRIORITY: dict[str, int] = {
+    "perfect": 0,
+    "ready_for_release": 0,
+    "good": 1,
+    "": 2,
+    "bad": 3,
+}
+
 VARIANT_LABELS: dict[str, str] = {
     "vocal": "Vocal",
     "instrumental": "Instrumental",
@@ -109,6 +124,45 @@ def _probe_audio(path: Path) -> tuple[float, int]:
 def _humanize_slug(slug: str) -> str:
     cleaned = re.sub(r"^\d+[_-]+", "", slug).replace("_", " ").replace("-", " ").strip()
     return cleaned.title() if cleaned else slug
+
+
+def _format_distrokid_lyrics(raw_lyrics: str | None) -> str:
+    """Strip [Verse]/[Chorus] structural tags and normalize stanza spacing for DistroKid plain-lyrics validation."""
+    if not raw_lyrics or not raw_lyrics.strip():
+        return ""
+    lines_out: list[str] = []
+    for raw_line in raw_lyrics.splitlines():
+        s = raw_line.strip()
+        if re.match(r"^\[[^\]]+\]$", s):
+            if lines_out and lines_out[-1] != "":
+                lines_out.append("")
+            continue
+        lines_out.append(s)
+    joined = "\n".join(lines_out)
+    joined = re.sub(r"\n{3,}", "\n\n", joined).strip()
+    return joined
+
+
+def _split_distrokid_titles(display_title: str) -> tuple[str, str]:
+    """Return (full_title, store_clean_title) stripped of leading track number and '/' translation slashes."""
+    cleaned = re.sub(r"^\d+\s*[—–\-:]+\s*", "", (display_title or "").strip()).strip()
+    m_parens = re.match(r"^(.+?)\s*\(([^)]+)\)\s*$", cleaned)
+    if not m_parens:
+        return cleaned, cleaned
+    main_part = m_parens.group(1).strip()
+    sub_raw = m_parens.group(2).strip()
+    if "/" in sub_raw:
+        left, right = [p.strip() for p in sub_raw.split("/", 1)]
+        if re.search(r"[\u3040-\u9fff]", right):
+            chosen_sub = left
+        elif re.search(r"[\u0400-\u04ff]", left):
+            chosen_sub = right
+        else:
+            chosen_sub = left
+    else:
+        chosen_sub = sub_raw
+    store_clean = f"{main_part} ({chosen_sub})" if chosen_sub else main_part
+    return cleaned, store_clean
 
 
 def _parse_readme(readme_path: Path) -> dict[str, str]:
@@ -533,8 +587,14 @@ def _infer_cot_for_abc(abc_text: str | None, preferred_cot: str = "melody") -> s
     return "full" if preferred_cot == "full" else "melody"
 
 
-def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[str, Any] | None:
-    if album_dir.name.lower() in {"artists"}:
+def _scan_album_dir(
+    album_dir: Path,
+    include_full_detail: bool = False,
+    *,
+    api_collection: str = "albums",
+    order_by_track_num: bool = False,
+) -> dict[str, Any] | None:
+    if api_collection == "albums" and album_dir.name.lower() in {"artists", "release"}:
         return None
     audio_files = [
         p for p in album_dir.iterdir()
@@ -550,6 +610,20 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
     readme_info = _parse_readme(album_dir / "README.md")
     review_data = _read_album_review(album_dir)
     track_reviews_map: dict[str, dict[str, Any]] = review_data.get("tracks") or {}
+
+    release_meta: dict[str, Any] = {}
+    manifest_by_stem: dict[str, dict[str, Any]] = {}
+    release_json_path = album_dir / "release.json"
+    if release_json_path.is_file():
+        try:
+            raw_rel = json.loads(release_json_path.read_text(encoding="utf-8"))
+            if isinstance(raw_rel, dict):
+                release_meta = raw_rel
+                for mtr in raw_rel.get("tracks") or []:
+                    if isinstance(mtr, dict) and mtr.get("stem"):
+                        manifest_by_stem[str(mtr["stem"])] = mtr
+        except Exception:
+            release_meta = {}
     txt_files: dict[str, dict[str, Any]] = {}
     txt_path_by_stem: dict[str, Path] = {}
     for p in txt_paths:
@@ -600,10 +674,14 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
 
     unmatched_txt_stems = sorted(s for s in txt_files if s not in txt_variant_sets)
 
-    album_title = readme_info.get("title") or ""
-    album_artist = readme_info.get("artist") or ""
-    album_concept = readme_info.get("concept") or ""
-    album_languages = readme_info.get("languages") or ""
+    album_title = str(release_meta.get("title") or readme_info.get("title") or "").strip()
+    album_artist = str(release_meta.get("artist") or readme_info.get("artist") or "").strip()
+    album_concept = str(release_meta.get("concept") or readme_info.get("concept") or "").strip()
+    raw_rel_langs = release_meta.get("languages")
+    if isinstance(raw_rel_langs, list):
+        album_languages = " · ".join(str(x) for x in raw_rel_langs if str(x).strip())
+    else:
+        album_languages = str(raw_rel_langs or readme_info.get("languages") or "").strip()
 
     sibling_slugs = {
         p.name.lower()
@@ -635,6 +713,8 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
     win_track_count = 0
 
     version_order = ("mac", "win", "linux", "default")
+    api_prefix = f"/api/{api_collection}/{album_id}"
+    target_album_id = f"release/{album_id}" if api_collection == "releases" else album_id
 
     for group in grouped_audio.values():
         txt_stem = group["txt_stem"]
@@ -672,8 +752,8 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
                 "platform": plat_val,
                 "label": VERSION_LABELS.get(vkey, vkey.title()),
                 "track_id": ver_track_id,
-                "audio_url": f"/api/albums/{album_id}/tracks/{ver_track_id}/audio",
-                "detail_url": f"/api/albums/{album_id}/tracks/{ver_track_id}",
+                "audio_url": f"{api_prefix}/tracks/{ver_track_id}/audio",
+                "detail_url": f"{api_prefix}/tracks/{ver_track_id}",
                 "format": ext.lstrip(".").upper(),
                 "sample_rate": sample_rate,
                 "audio_seconds": duration,
@@ -734,6 +814,26 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
         )
         tr_state = tr_rev.get("state") or ""
         tr_notes = tr_rev.get("notes") or ""
+        mtr_info = manifest_by_stem.get(txt_stem or stem_no_plat) or {}
+
+        audio_sort_key = (
+            (
+                0,
+                track_num if track_num is not None else 9999,
+                _MARK_SORT_PRIORITY.get(tr_state, 2),
+                stem_no_plat.lower(),
+            )
+            if order_by_track_num
+            else (
+                0,
+                -group_latest_mtime,
+                -(track_num if track_num is not None else 0),
+                stem_no_plat.lower(),
+            )
+        )
+
+        dk_full_title, dk_main_title = _split_distrokid_titles(display_title)
+        dk_plain_lyrics = _format_distrokid_lyrics(meta.get("lyrics"))
 
         entry: dict[str, Any] = {
             "id": f"{album_id}/{track_id}",
@@ -745,11 +845,15 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
             "review_notes": tr_notes,
             "review_updated_at": tr_rev.get("updated_at"),
             "album_id": album_id,
+            "target_album_id": target_album_id,
+            "collection": api_collection,
             "album_title": album_title,
             "artist": meta.get("artist") or album_artist or "YuE2 Studio",
             "track_num": track_num,
             "title": display_title,
             "base_title": base_title,
+            "distrokid_title": dk_full_title,
+            "distrokid_main_title": dk_main_title,
             "variant": variant_label,
             "active_version": primary_ver["key"],
             "available_platforms": available_platforms,
@@ -777,20 +881,22 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
             "file_size_mb": primary_ver["file_size_mb"],
             "has_abc": any(v["has_abc"] for v in versions.values()),
             "has_lyrics": bool(meta.get("lyrics")),
+            "source_set": mtr_info.get("source_set"),
+            "source_track_num": mtr_info.get("source_track_num"),
             "generated_at": datetime.fromtimestamp(group_latest_mtime, tz=timezone.utc).isoformat(),
             "generated_ts": round(group_latest_mtime, 3),
             "created_at": primary_ver["generated_at"],
             "audio_url": primary_ver["audio_url"],
             "detail_url": primary_ver["detail_url"],
-            "_sort_key": (
-                0,
-                -group_latest_mtime,
-                -(track_num if track_num is not None else 0),
-                stem_no_plat.lower(),
-            ),
+            "_sort_key": audio_sort_key,
         }
+        if api_collection == "releases":
+            entry["distrokid_lyrics"] = dk_plain_lyrics
+            entry["explicit"] = False
+            entry["is_cover"] = False
         if include_full_detail:
             entry["lyrics"] = meta.get("lyrics") or ""
+            entry["distrokid_lyrics"] = dk_plain_lyrics
             entry["concept"] = meta.get("concept") or ""
             entry["wordplay"] = meta.get("wordplay") or ""
             entry["structure"] = meta.get("structure") or ""
@@ -829,6 +935,8 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
             "review_notes": tr_notes,
             "review_updated_at": tr_rev.get("updated_at"),
             "album_id": album_id,
+            "target_album_id": target_album_id,
+            "collection": api_collection,
             "album_title": album_title,
             "artist": meta.get("artist") or album_artist or "YuE2 Studio",
             "track_num": track_num,
@@ -865,7 +973,7 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
             "generated_ts": round(mtime, 3),
             "created_at": created_iso,
             "audio_url": None,
-            "detail_url": f"/api/albums/{album_id}/tracks/{track_id}",
+            "detail_url": f"{api_prefix}/tracks/{track_id}",
             "_sort_key": (
                 1,
                 track_num if track_num is not None else 9999,
@@ -906,10 +1014,17 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
 
     return {
         "id": album_id,
+        "collection": api_collection,
+        "target_album_id": target_album_id,
         "title": album_title,
         "artist": album_artist or "YuE2 Studio",
-        "concept": album_concept,
+        "artist_slug": str(release_meta.get("artist_slug") or "").strip() or None,
+        "primary_genre": str(release_meta.get("primary_genre") or "").strip() or None,
+        "secondary_genre": str(release_meta.get("secondary_genre") or "").strip() or None,
+        "styles": list(release_meta.get("styles") or []),
         "languages": album_languages,
+        "languages_list": list(release_meta.get("languages") or []) if isinstance(release_meta.get("languages"), list) else [],
+        "concept": album_concept,
         "review_state": alb_state,
         "review_state_label": REVIEW_STATES.get(alb_state, ""),
         "review_notes": alb_notes,
@@ -928,6 +1043,258 @@ def _scan_album_dir(album_dir: Path, include_full_detail: bool = False) -> dict[
         "updated_at": latest_iso,
         "tracks": tracks,
     }
+
+
+def _parse_artist_readme(readme_path: Path) -> dict[str, str]:
+    if not readme_path.is_file():
+        return {}
+    try:
+        text = readme_path.read_text(encoding="utf-8")
+    except Exception:
+        return {}
+    out: dict[str, str] = {}
+    m_en = re.search(r"##\s+Artist Bio \(EN\)\s*\r?\n(.+?)(?=\r?\n##\s+|\Z)", text, flags=re.DOTALL)
+    if m_en:
+        out["bio_en"] = re.sub(r"\*\*(.+?)\*\*", r"\1", m_en.group(1).strip())
+    m_ua = re.search(r"##\s+Опис проєкту \(UA\)\s*\r?\n(.+?)(?=\r?\n##\s+|\Z)", text, flags=re.DOTALL)
+    if m_ua:
+        out["bio_ua"] = re.sub(r"\*\*(.+?)\*\*", r"\1", m_ua.group(1).strip())
+    m_vocal = re.search(r"\*\*Vocal Arrangement:\*\*\s*(.+)", text)
+    if m_vocal:
+        out["vocal_arrangement"] = m_vocal.group(1).strip()
+    return out
+
+
+def list_artists(albums_dir: Path = ALBUMS_DIR) -> dict[str, dict[str, Any]]:
+    artists_root = albums_dir / "artists"
+    if not artists_root.is_dir():
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for child in sorted(artists_root.iterdir(), key=lambda p: p.name.lower()):
+        if not child.is_dir() or child.name.startswith("."):
+            continue
+        slug = child.name
+        meta_path = child / "artist.json"
+        raw: dict[str, Any] = {}
+        if meta_path.is_file():
+            try:
+                loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    raw = loaded
+            except Exception:
+                raw = {}
+        readme_extra = _parse_artist_readme(child / "README.md")
+        name = str(raw.get("name") or _humanize_slug(slug)).strip()
+
+        def _build_image_map(raw_map: Any) -> dict[str, dict[str, Any]]:
+            res_map: dict[str, dict[str, Any]] = {}
+            if not isinstance(raw_map, dict):
+                return res_map
+            for res_key, fname in raw_map.items():
+                if not isinstance(fname, str) or not _is_safe_segment(fname):
+                    continue
+                fpath = child / fname
+                if fpath.is_file() and fpath.suffix.lower() in IMAGE_MIME_TYPES:
+                    res_map[str(res_key)] = {
+                        "filename": fname,
+                        "url": f"/api/artists/{slug}/image/{fname}",
+                        "size_mb": round(fpath.stat().st_size / (1024 * 1024), 2),
+                    }
+            return res_map
+
+        icon_map = _build_image_map(raw.get("icon_images"))
+        profile_map = _build_image_map(raw.get("profile_images"))
+        icon_preview = (
+            (icon_map.get("1024x1024") or icon_map.get("2400x2400") or icon_map.get("3000x3000") or {}).get("url")
+        )
+        profile_preview = (
+            (profile_map.get("1024x1024") or profile_map.get("2400x2400") or profile_map.get("3000x3000") or {}).get("url")
+        )
+
+        out[slug] = {
+            "slug": slug,
+            "name": name,
+            "primary_genre": raw.get("primary_genre") or "Electronic",
+            "secondary_genre": raw.get("secondary_genre") or "Pop",
+            "styles": list(raw.get("styles") or []),
+            "languages": list(raw.get("languages") or []),
+            "albums": list(raw.get("albums") or []),
+            "bio_en": readme_extra.get("bio_en") or "",
+            "bio_ua": readme_extra.get("bio_ua") or "",
+            "vocal_arrangement": readme_extra.get("vocal_arrangement") or "",
+            "icon_preview_url": icon_preview,
+            "profile_preview_url": profile_preview,
+            "icon_images": icon_map,
+            "profile_images": profile_map,
+        }
+    return out
+
+
+def resolve_artist_image_path(
+    artist_slug: str,
+    filename: str,
+    albums_dir: Path = ALBUMS_DIR,
+) -> tuple[Path, str] | None:
+    if not _is_safe_segment(artist_slug) or not _is_safe_segment(filename):
+        return None
+    artists_root = (albums_dir / "artists").resolve()
+    artist_dir = (artists_root / artist_slug).resolve()
+    if artist_dir.parent != artists_root or not artist_dir.is_dir():
+        return None
+    img_path = (artist_dir / filename).resolve()
+    if img_path.parent != artist_dir or not img_path.is_file():
+        return None
+    ext = img_path.suffix.lower()
+    if ext not in IMAGE_MIME_TYPES:
+        return None
+    return img_path, IMAGE_MIME_TYPES[ext]
+
+
+def list_releases(albums_dir: Path = ALBUMS_DIR) -> list[dict[str, Any]]:
+    release_root = albums_dir / "release"
+    if not release_root.is_dir():
+        return []
+    artists_by_slug = list_artists(albums_dir)
+    artists_by_name = {a["name"].lower(): a for a in artists_by_slug.values()}
+
+    releases: list[dict[str, Any]] = []
+    for child in sorted(release_root.iterdir(), key=lambda p: p.name.lower()):
+        if not child.is_dir() or child.name.startswith("."):
+            continue
+        parsed = _scan_album_dir(
+            child,
+            include_full_detail=False,
+            api_collection="releases",
+            order_by_track_num=True,
+        )
+        if parsed is None:
+            continue
+        aslug = parsed.get("artist_slug") or re.sub(r"[^a-z0-9]+", "-", (parsed.get("artist") or "").lower()).strip("-")
+        artist_prof = artists_by_slug.get(aslug) or artists_by_name.get((parsed.get("artist") or "").lower())
+        parsed["artist_profile"] = artist_prof
+        if artist_prof:
+            if not parsed.get("primary_genre"):
+                parsed["primary_genre"] = artist_prof.get("primary_genre")
+            if not parsed.get("secondary_genre"):
+                parsed["secondary_genre"] = artist_prof.get("secondary_genre")
+            if not parsed.get("styles"):
+                parsed["styles"] = artist_prof.get("styles") or []
+        releases.append(parsed)
+
+    releases.sort(key=lambda r: r.get("generated_ts", 0.0), reverse=True)
+    return releases
+
+
+def resolve_release_track_path(
+    release_id: str,
+    track_id: str,
+    albums_dir: Path = ALBUMS_DIR,
+) -> tuple[Path, str] | None:
+    return resolve_album_track_path(release_id, track_id, albums_dir / "release")
+
+
+def get_release_track_detail(
+    release_id: str,
+    track_id: str,
+    albums_dir: Path = ALBUMS_DIR,
+) -> dict[str, Any] | None:
+    if not _is_safe_segment(release_id) or not _is_safe_segment(track_id):
+        return None
+    release_root = (albums_dir / "release").resolve()
+    release_dir = (release_root / release_id).resolve()
+    if release_dir.parent != release_root or not release_dir.is_dir():
+        return None
+    target_path = (release_dir / track_id).resolve()
+    if target_path.parent != release_dir or not target_path.is_file():
+        return None
+    ext = target_path.suffix.lower()
+    if ext not in AUDIO_MIME_TYPES and ext != ".txt":
+        return None
+    release_data = _scan_album_dir(
+        release_dir,
+        include_full_detail=True,
+        api_collection="releases",
+        order_by_track_num=True,
+    )
+    if release_data is None:
+        return None
+    for track in release_data["tracks"]:
+        if track["track_id"] == track_id or f"{track.get('txt_stem')}.txt" == track_id:
+            return track
+        for vkey, ver in (track.get("versions") or {}).items():
+            if ver.get("track_id") == track_id:
+                selected = dict(track)
+                selected.update(
+                    id=f"{release_id}/{track_id}",
+                    track_id=track_id,
+                    active_version=vkey,
+                    format=ver["format"],
+                    sample_rate=ver["sample_rate"],
+                    audio_seconds=ver["audio_seconds"],
+                    file_size_mb=ver["file_size_mb"],
+                    truncated=bool(ver.get("truncated")),
+                    created_at=ver["generated_at"],
+                    audio_url=ver["audio_url"],
+                    detail_url=ver["detail_url"],
+                    abc=ver.get("abc"),
+                )
+                return selected
+    return None
+
+
+def update_release_review(
+    release_id: str,
+    *,
+    state: str | None = None,
+    notes: str | None = None,
+    albums_dir: Path = ALBUMS_DIR,
+) -> dict[str, Any] | None:
+    return update_album_review(release_id, state=state, notes=notes, albums_dir=albums_dir / "release")
+
+
+def update_release_track_review(
+    release_id: str,
+    review_key: str,
+    *,
+    state: str | None = None,
+    notes: str | None = None,
+    albums_dir: Path = ALBUMS_DIR,
+) -> dict[str, Any] | None:
+    return update_track_review(
+        release_id,
+        review_key,
+        state=state,
+        notes=notes,
+        albums_dir=albums_dir / "release",
+    )
+
+
+def build_release_counterpart_generation_payload(
+    release_id: str,
+    source_track_id: str,
+    albums_dir: Path = ALBUMS_DIR,
+) -> dict[str, Any] | None:
+    cp = build_counterpart_generation_payload(release_id, source_track_id, albums_dir=albums_dir / "release")
+    if cp is not None:
+        cp["album_id"] = f"release/{release_id}"
+        cp["release_id"] = release_id
+    return cp
+
+
+def collect_missing_release_jobs(
+    albums_dir: Path = ALBUMS_DIR,
+    release_id: str | None = None,
+    target_platform: str = PLATFORM_TAG,
+) -> list[dict[str, Any]]:
+    jobs = collect_missing_album_jobs(
+        albums_dir=albums_dir / "release",
+        album_id=release_id,
+        target_platform=target_platform,
+    )
+    for j in jobs:
+        j["release_id"] = j["album_id"]
+        j["album_id"] = f"release/{j['album_id']}"
+    return jobs
 
 
 def list_albums(albums_dir: Path = ALBUMS_DIR) -> list[dict[str, Any]]:

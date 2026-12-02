@@ -18,16 +18,25 @@ from pydantic import BaseModel, Field
 
 from .albums import (
     build_counterpart_generation_payload,
+    build_release_counterpart_generation_payload,
     collect_missing_album_jobs,
+    collect_missing_release_jobs,
     collect_truncated_album_jobs,
     delete_album_track,
     delete_entire_album,
     get_album_track_detail,
+    get_release_track_detail,
     list_albums,
+    list_artists,
+    list_releases,
     move_entire_album,
     move_track_to_album,
     resolve_album_track_path,
+    resolve_artist_image_path,
+    resolve_release_track_path,
     update_album_review,
+    update_release_review,
+    update_release_track_review,
     update_track_review,
 )
 from .analyzer import (
@@ -281,6 +290,190 @@ async def api_albums() -> dict:
         "total_tracks": total_tracks,
         "total_missing_for_host": total_missing,
         "platform_tag": PLATFORM_TAG,
+    }
+
+
+# --- Releases & Artist Assets Endpoints ---
+@app.get("/api/releases")
+async def api_releases() -> dict:
+    releases = list_releases(ALBUMS_DIR)
+    artists = list_artists(ALBUMS_DIR)
+    total_tracks = sum(r["track_count"] for r in releases)
+    total_missing = sum(r.get("missing_for_host_count", 0) for r in releases)
+    return {
+        "releases": releases,
+        "artists": artists,
+        "total_tracks": total_tracks,
+        "total_missing_for_host": total_missing,
+        "platform_tag": PLATFORM_TAG,
+    }
+
+
+@app.get("/api/artists/{artist_slug}/image/{filename}")
+async def api_artist_image(artist_slug: str, filename: str, download: int = 0) -> FileResponse:
+    resolved = resolve_artist_image_path(artist_slug, filename, ALBUMS_DIR)
+    if resolved is None:
+        raise HTTPException(status_code=404, detail="Artist image not found")
+    img_path, media_type = resolved
+    if download:
+        return FileResponse(img_path, media_type=media_type, filename=img_path.name)
+    return FileResponse(
+        img_path,
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
+@app.get("/api/releases/{release_id}/tracks/{track_id}")
+async def api_release_track_detail(release_id: str, track_id: str) -> dict:
+    detail = get_release_track_detail(release_id, track_id, ALBUMS_DIR)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Release track not found")
+    return detail
+
+
+@app.get("/api/releases/{release_id}/tracks/{track_id}/audio")
+async def api_release_track_audio(
+    release_id: str,
+    track_id: str,
+    download_name: str | None = None,
+) -> FileResponse:
+    resolved = resolve_release_track_path(release_id, track_id, ALBUMS_DIR)
+    if resolved is None:
+        raise HTTPException(status_code=404, detail="Release audio not found")
+    audio_path, media_type = resolved
+    fname = f"{release_id}-{audio_path.name}"
+    if download_name:
+        clean_dl = "".join(c for c in download_name.strip() if c not in '\\/:*?"<>|\r\n')[:160].strip()
+        if clean_dl:
+            ext = audio_path.suffix.lower()
+            fname = clean_dl if clean_dl.lower().endswith(ext) else f"{clean_dl}{ext}"
+    return FileResponse(audio_path, media_type=media_type, filename=fname)
+
+
+@app.patch("/api/releases/{release_id}/review")
+async def api_update_release_review(release_id: str, req: ReviewUpdateRequest) -> dict:
+    try:
+        updated = update_release_review(
+            release_id,
+            state=req.state,
+            notes=req.notes,
+            albums_dir=ALBUMS_DIR,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Release not found")
+    broker.publish("releases_updated", updated)
+    return updated
+
+
+@app.patch("/api/releases/{release_id}/tracks/{review_key}/review")
+async def api_update_release_track_review(
+    release_id: str,
+    review_key: str,
+    req: ReviewUpdateRequest,
+) -> dict:
+    try:
+        updated = update_release_track_review(
+            release_id,
+            review_key,
+            state=req.state,
+            notes=req.notes,
+            albums_dir=ALBUMS_DIR,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Release or track key not found")
+    broker.publish("releases_updated", updated)
+    return updated
+
+
+@app.post("/api/releases/{release_id}/generate-counterpart")
+async def api_release_generate_counterpart(release_id: str, req: CounterpartGenerateRequest) -> dict:
+    if analysis_manager.is_running():
+        raise HTTPException(
+            status_code=409,
+            detail="An audio analysis job is currently using the GPU. Wait for it to finish or cancel it first.",
+        )
+    payload = build_release_counterpart_generation_payload(release_id, req.source_track_id, ALBUMS_DIR)
+    if payload is None:
+        raise HTTPException(status_code=404, detail="Source platform track not found")
+
+    source_plat = payload.get("source_platform")
+    target_plat = PLATFORM_TAG
+    if source_plat == target_plat:
+        target_other = "mac" if source_plat == "win" else "win"
+        other_label = PLATFORM_LABELS.get(target_other, target_other.upper())
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"This track is already a {PLATFORM_LABELS.get(source_plat, str(source_plat))} output. "
+                f"Start YuE2 Studio on {other_label} to generate the _{target_other} version."
+            ),
+        )
+    if not payload["style"]:
+        raise HTTPException(status_code=400, detail="Source track has no style prompt metadata to generate from.")
+    if not payload["instrumental"] and not payload["lyrics"].strip():
+        raise HTTPException(status_code=400, detail="Source track has no lyrics metadata to generate from.")
+
+    valid_torch = {"bf16", "fp8"}
+    valid_mlx = {"8bit", "bf16", "4bit"}
+    if BACKEND == "torch":
+        precision = req.precision if req.precision in valid_torch else "bf16"
+    else:
+        precision = req.precision if req.precision in valid_mlx else "8bit"
+
+    params = GenerateParams(
+        title=payload["title"],
+        style=payload["style"],
+        lyrics=payload["lyrics"],
+        cot=payload["cot"],
+        precision=precision,
+        ode_steps=payload["ode_steps"],
+        max_tokens=payload["max_tokens"],
+        min_tokens=payload["min_tokens"],
+        seed=payload["seed"],
+        instrumental=payload["instrumental"],
+        abc=payload["abc"],
+        temperature=payload["temperature"],
+        top_p=payload["top_p"],
+        top_k=payload["top_k"],
+        repetition_penalty=payload["repetition_penalty"],
+        cfg_scale=payload["cfg_scale"],
+        album_id=payload["album_id"],
+        track_stem=payload["track_stem"],
+        platform_tag=target_plat,
+    )
+    try:
+        job = gen_manager.start(params)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {
+        "job": job,
+        "counterpart": {
+            "album_id": payload["album_id"],
+            "release_id": release_id,
+            "track_stem": payload["track_stem"],
+            "source_platform": source_plat,
+            "target_platform": target_plat,
+            "used_abc": payload["used_abc"],
+            "used_sidecar": payload["used_sidecar"],
+            "title": payload["title"],
+            "style": payload["style"],
+            "lyrics": payload["lyrics"],
+            "cot": payload["cot"],
+            "ode_steps": payload["ode_steps"],
+            "max_tokens": payload["max_tokens"],
+            "seed": params.seed,
+            "instrumental": payload["instrumental"],
+            "abc": payload["abc"],
+            "precision": precision,
+        },
     }
 
 

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>YuE2 MLX Studio — Local AI Song Creation &amp; Music Analysis</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261129c" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261201r" />
 </head>
 <body>
   <div class="app-shell">
@@ -29,6 +29,7 @@
       <nav class="mode-tabs" aria-label="Studio Mode">
         <button id="tabCreate" class="mode-tab active" type="button" data-tab="create">✦ Create</button>
         <button id="tabAlbums" class="mode-tab" type="button" data-tab="albums">♫ Albums <span id="tabAlbumsCount" class="tab-badge mono">0</span></button>
+        <button id="tabRelease" class="mode-tab" type="button" data-tab="release">🚀 Release <span id="tabReleaseCount" class="tab-badge mono">0</span></button>
         <button id="tabAnalyze" class="mode-tab" type="button" data-tab="analyze">🎛 Analyze</button>
       </nav>
 
@@ -341,6 +342,46 @@
       </section>
     </main>
 
+    <!-- VIEW 2B: RELEASE & DISTROKID UPLOAD KIT -->
+    <main id="releaseView" class="workspace workspace-release hidden">
+      <section class="panel release-panel">
+        <div class="panel-header library-header">
+          <div>
+            <h1>Release &amp; DistroKid Kit <span id="releaseSummaryBadge" class="count-badge">0</span></h1>
+            <p class="muted">Artist-ready release tracklist (#01+ ★ Perfect first, then ✓ Good), continuous album loop playback, and one-click DistroKid upload metadata, artwork &amp; plain lyrics</p>
+          </div>
+          <div class="library-toolbar">
+            <div id="releasePlatformPrefGroup" class="version-segmented" role="group" aria-label="Preferred playback &amp; download version">
+              <button type="button" class="ver-seg-btn active" data-plat="auto" title="Prefer current OS version or newest">Auto</button>
+              <button type="button" class="ver-seg-btn" data-plat="mac" title="Prefer macOS (MLX) version when available">🍎 Mac</button>
+              <button type="button" class="ver-seg-btn" data-plat="win" title="Prefer Windows (CUDA) version when available">🪟 Win</button>
+            </div>
+            <select id="filterReleaseTier" class="review-filter-select" title="Filter release tracks by mark tier or DistroKid cap">
+              <option value="all">All Tracks</option>
+              <option value="perfect">★ Perfect Only</option>
+              <option value="good">✓ Good Only</option>
+              <option value="has_notes">📝 Has Notes</option>
+            </select>
+            <select id="filterReleaseLang" class="review-filter-select" title="Filter by language pair">
+              <option value="all">All Languages</option>
+            </select>
+            <input id="searchRelease" class="search-input" type="search" placeholder="Filter title, language, BPM, key..." />
+            <button id="refreshReleasesBtn" class="btn-icon" type="button" title="Refresh releases">↻</button>
+          </div>
+        </div>
+
+        <div id="releaseSelectorTabs" class="album-tabs hidden"></div>
+
+        <div id="releaseContent" class="release-content">
+          <div class="empty-state">
+            <div class="empty-icon">🚀</div>
+            <div class="empty-title">No releases found</div>
+            <p class="muted">Place release album folders inside <code>albums/release/</code>.</p>
+          </div>
+        </div>
+      </section>
+    </main>
+
     <!-- VIEW 3: ANALYZE & COVER AUDIO -->
     <main id="analyzeView" class="workspace hidden">
       <!-- Left: Upload & Run SheetSage2 + MERT-v2 Analysis -->
@@ -548,7 +589,7 @@
       <div class="player-controls">
         <div id="playerVersionSwitch" class="version-segmented hidden" role="group" aria-label="Switch Mac or Win audio version"></div>
         <button id="playerAutoNextBtn" class="btn-pill active" type="button" title="Auto-play next track when current track ends">Auto-Next</button>
-        <button id="playerLoopBtn" class="btn-icon" type="button" title="Loop current track">↻</button>
+        <button id="playerLoopBtn" class="btn-pill" type="button" title="Cycle Loop: Off → Loop Album → Loop Track">↻ Loop: Off</button>
         <input id="playerVolume" class="volume-slider" type="range" min="0" max="1" step="0.02" value="0.9" aria-label="Volume" />
         <a id="playerDownloadLink" class="btn-secondary btn-compact" href="#" download>Audio ↓</a>
       </div>
@@ -598,7 +639,14 @@
           <p id="modalStyle" class="modal-text"></p>
         </div>
         <div class="modal-section">
-          <div class="field-label">Lyrics</div>
+          <div class="label-row">
+            <span class="field-label">Lyrics</span>
+            <div class="inline-note-btns">
+              <button id="copyDkLyricsBtn" class="link-btn" type="button" title="Copy plain lyrics without [Verse]/[Chorus] tags for DistroKid">Copy DistroKid Lyrics</button>
+              <span class="muted">·</span>
+              <button id="copyRawLyricsBtn" class="link-btn" type="button">Copy Studio Lyrics</button>
+            </div>
+          </div>
           <pre id="modalLyrics" class="code-box"></pre>
         </div>
         <div class="modal-section" id="modalAbcSection">
@@ -631,6 +679,6 @@
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/app.js?v=20261129c"></script>
+  <script src="/static/app.js?v=20261201r"></script>
 </body>
 </html>

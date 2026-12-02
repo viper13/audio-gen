@@ -6,6 +6,13 @@
     albums: [],
     selectedAlbumId: "all",
     collapsedAlbums: new Set(),
+    releases: [],
+    artists: {},
+    selectedReleaseId: null,
+    releaseArtMode: "icon",
+    dkSheetCollapsed: false,
+    selectedReleaseTier: "all",
+    selectedReleaseLang: "all",
     analyses: [],
     selectedAnalysis: null,
     selectedFile: null,
@@ -19,6 +26,7 @@
     playQueue: [],
     playQueueIndex: -1,
     autoPlayNext: localStorage.getItem("yue2_auto_play_next") !== "0",
+    loopMode: localStorage.getItem("yue2_loop_mode") || "off", // "off" | "album" | "track"
     preferredPlatform: localStorage.getItem("yue2_preferred_platform") || "auto",
     selectedStateFilter: "all",
     openNoteEditors: new Set(),
@@ -52,7 +60,8 @@
   }
 
   function trackGroupKey(track) {
-    return `${track.album_id}::${track.txt_stem || track.track_id}::${track.variant || ""}`;
+    const col = (track && track.collection) || "albums";
+    return `${col}::${track.album_id}::${track.txt_stem || track.track_id}::${track.variant || ""}`;
   }
 
   const REVIEW_STATES = [
@@ -215,16 +224,18 @@
     }
   }
 
-  async function saveTrackReview(albumId, reviewKey, patch, trackTitle = "") {
+  async function saveTrackReview(albumId, reviewKey, patch, trackTitle = "", collection = "albums") {
+    const apiCol = collection === "releases" ? "releases" : "albums";
     try {
       const updated = await api(
-        `/api/albums/${encodeURIComponent(albumId)}/tracks/${encodeURIComponent(reviewKey)}/review`,
+        `/api/${apiCol}/${encodeURIComponent(albumId)}/tracks/${encodeURIComponent(reviewKey)}/review`,
         {
           method: "PATCH",
           body: JSON.stringify(patch),
         }
       );
-      const alb = state.albums.find((a) => a.id === albumId);
+      const sourceArr = apiCol === "releases" ? state.releases : state.albums;
+      const alb = sourceArr.find((a) => a.id === albumId);
       if (alb) {
         (alb.tracks || []).forEach((tr) => {
           const tKey = tr.review_key || tr.txt_stem || tr.track_id;
@@ -237,7 +248,11 @@
         });
         recomputeAlbumReviewCounts(alb);
       }
-      if (state.modalSong && state.modalSong.album_id === albumId) {
+      if (
+        state.modalSong &&
+        state.modalSong.album_id === albumId &&
+        (state.modalSong.collection || "albums") === apiCol
+      ) {
         const mKey = state.modalSong.review_key || state.modalSong.txt_stem || state.modalSong.track_id;
         if (mKey === updated.review_key || mKey === reviewKey) {
           state.modalSong.review_state = updated.review_state || "";
@@ -245,11 +260,18 @@
         }
       }
       if (patch.notes !== undefined) {
-        const ek = `track:${albumId}/${reviewKey}`;
+        const ek = `${apiCol}-track:${albumId}/${reviewKey}`;
+        const legacyEk = `track:${albumId}/${reviewKey}`;
         delete state.noteDrafts[ek];
+        delete state.noteDrafts[legacyEk];
         state.openNoteEditors.delete(ek);
+        state.openNoteEditors.delete(legacyEk);
       }
-      renderAlbumList();
+      if (apiCol === "releases") {
+        renderReleaseView();
+      } else {
+        renderAlbumList();
+      }
       const dispName = trackTitle || reviewKey;
       if (patch.state !== undefined && patch.notes === undefined) {
         toast(
@@ -426,11 +448,12 @@
     return platformLabel(pkey);
   }
 
-  async function triggerCounterpartGeneration(albumId, sourceTrackId) {
+  async function triggerCounterpartGeneration(albumId, sourceTrackId, collection = "albums") {
     if (!albumId || !sourceTrackId) return;
+    const apiCol = collection === "releases" ? "releases" : "albums";
     const desiredPrecision = $("precisionSelect") ? $("precisionSelect").value : null;
     try {
-      const resp = await api(`/api/albums/${encodeURIComponent(albumId)}/generate-counterpart`, {
+      const resp = await api(`/api/${apiCol}/${encodeURIComponent(albumId)}/generate-counterpart`, {
         method: "POST",
         body: JSON.stringify({
           source_track_id: sourceTrackId,
@@ -633,6 +656,12 @@
       opt.textContent = `${a.title} (albums/${a.id})`;
       sel.appendChild(opt);
     });
+    state.releases.forEach((r) => {
+      const opt = document.createElement("option");
+      opt.value = `release/${r.id}`;
+      opt.textContent = `🚀 Release: ${r.artist} — ${r.title} (albums/release/${r.id})`;
+      sel.appendChild(opt);
+    });
     if (current && Array.from(sel.options).some((o) => o.value === current)) {
       sel.value = current;
     }
@@ -687,20 +716,26 @@
     const setupVisible = Boolean($("modelSetupCard") && !$("modelSetupCard").classList.contains("hidden"));
     const jobVisible = Boolean($("jobPanel") && !$("jobPanel").classList.contains("hidden"));
     const jobRunning = Boolean(state.job && state.job.status === "running");
-    const allowOnTab = state.activeTab === "create" || state.activeTab === "albums" || jobRunning;
+    const allowOnTab =
+      state.activeTab === "create" ||
+      state.activeTab === "albums" ||
+      state.activeTab === "release" ||
+      jobRunning;
     const showArea = allowOnTab && (setupVisible || jobVisible);
     area.classList.toggle("hidden", !showArea);
     area.classList.toggle("wide", state.activeTab !== "create");
   }
 
   function switchTab(tab) {
-    const nextTab = tab === "albums" || tab === "analyze" ? tab : "create";
+    const nextTab = tab === "albums" || tab === "release" || tab === "analyze" ? tab : "create";
     state.activeTab = nextTab;
     $("tabCreate").classList.toggle("active", nextTab === "create");
     if ($("tabAlbums")) $("tabAlbums").classList.toggle("active", nextTab === "albums");
+    if ($("tabRelease")) $("tabRelease").classList.toggle("active", nextTab === "release");
     $("tabAnalyze").classList.toggle("active", nextTab === "analyze");
     $("createView").classList.toggle("hidden", nextTab !== "create");
     if ($("albumsView")) $("albumsView").classList.toggle("hidden", nextTab !== "albums");
+    if ($("releaseView")) $("releaseView").classList.toggle("hidden", nextTab !== "release");
     $("analyzeView").classList.toggle("hidden", nextTab !== "analyze");
     try {
       const targetUrl = nextTab === "create" ? window.location.pathname + window.location.search : `#${nextTab}`;
@@ -958,7 +993,7 @@
           instrumental: Boolean(detail.instrumental),
           seed: detail.seed ?? null,
           abc: detail.abc || "",
-          album_id: detail.album_id || "",
+          album_id: detail.target_album_id || detail.album_id || "",
           track_stem: targetStem,
         },
         true
@@ -1170,16 +1205,19 @@
     const metaBits = [platBadge, track.album_title, track.artist];
     if (track.bpm) metaBits.push(track.bpm);
     if (track.key) metaBits.push(track.key);
+    const isRelease = track.collection === "releases";
+    const numPrefix = isRelease && track.track_num != null ? `#${String(track.track_num).padStart(2, "0")} ` : "";
+    const baseTitle = isRelease ? track.distrokid_title || track.title : track.title;
     return {
-      id: `album:${track.album_id}/${ver.track_id}`,
+      id: `${isRelease ? "release" : "album"}:${track.album_id}/${ver.track_id}`,
       groupKey: trackGroupKey(track),
       versionKey: vkey,
       versions: track.versions || {},
       rawTrack: track,
-      title: hasPlatTag ? `${track.title} [${platformLabel(vkey)}]` : track.title,
+      title: `${numPrefix}${hasPlatTag ? `${baseTitle} [${platformLabel(vkey)}]` : baseTitle}`,
       baseSubtitle: metaBits.filter(Boolean).join(" · "),
       audio_url: ver.audio_url,
-      download_name: `${track.album_id}-${ver.track_id}`,
+      download_name: isRelease ? `${releaseFileBase(track)}.${(ver.format || "mp3").toLowerCase()}` : `${track.album_id}-${ver.track_id}`,
       album_title: track.album_title,
       artist: track.artist,
       album_id: track.album_id,
@@ -1187,7 +1225,7 @@
   }
 
   function syncPlatformPrefButtons() {
-    document.querySelectorAll("#platformPrefGroup .ver-seg-btn").forEach((btn) => {
+    document.querySelectorAll("#platformPrefGroup .ver-seg-btn, #releasePlatformPrefGroup .ver-seg-btn").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.plat === state.preferredPlatform);
     });
   }
@@ -1225,6 +1263,738 @@
     } catch (err) {
       console.error(err);
     }
+  }
+
+  // =====================================================================
+  // --- Release View, DistroKid Upload Kit & Album Loop ---
+  // =====================================================================
+  const DK_FIELDS_KEY = "yue2_dk_fields";
+
+  function loadDkFields() {
+    try {
+      return JSON.parse(localStorage.getItem(DK_FIELDS_KEY) || "{}") || {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function saveDkField(name, value) {
+    const cur = loadDkFields();
+    cur[name] = value;
+    localStorage.setItem(DK_FIELDS_KEY, JSON.stringify(cur));
+  }
+
+  function sanitizeFileName(s) {
+    return String(s || "")
+      .replace(/[\\/:*?"<>|\r\n]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 150);
+  }
+
+  function releaseFileBase(track) {
+    const num = track.track_num != null ? String(track.track_num).padStart(2, "0") : "00";
+    const cleanTitle = track.distrokid_main_title || track.distrokid_title || track.title;
+    return sanitizeFileName(`${num} - ${track.artist || "Artist"} - ${cleanTitle}`);
+  }
+
+  function releaseDownloadUrl(track, ver) {
+    const v = ver || resolveTrackVersion(track);
+    if (!v || !v.audio_url) return "#";
+    return `${v.audio_url}?download_name=${encodeURIComponent(releaseFileBase(track))}`;
+  }
+
+  async function copyText(text, label = "text") {
+    const value = String(text ?? "");
+    if (!value.trim()) {
+      toast(`Nothing to copy for ${label}`, "error");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch (_) {
+      const ta = document.createElement("textarea");
+      ta.value = value;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand("copy");
+      } catch (__) {}
+      ta.remove();
+    }
+    toast(`Copied ${label}`, "ok");
+  }
+
+  function downloadBlob(filename, content, mime = "text/plain;charset=utf-8") {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+
+  function mkEl(tag, cls = "", text = null) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== null && text !== undefined) node.textContent = String(text);
+    return node;
+  }
+
+  function mkBtn(cls, text, title, onClick) {
+    const b = mkEl("button", cls, text);
+    b.type = "button";
+    if (title) b.title = title;
+    b.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      onClick(ev);
+    });
+    return b;
+  }
+
+  function getSelectedRelease() {
+    if (!state.releases.length) return null;
+    return state.releases.find((r) => r.id === state.selectedReleaseId) || state.releases[0];
+  }
+
+  function trackSeconds(track) {
+    const v = resolveTrackVersion(track);
+    return Number((v && v.audio_seconds) || track.audio_seconds || 0);
+  }
+
+  function releaseTotalSeconds(release) {
+    return (release.tracks || []).reduce((s, t) => s + (t.has_audio !== false ? trackSeconds(t) : 0), 0);
+  }
+
+  function fmtLongDuration(sec) {
+    const total = Math.round(sec || 0);
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
+  }
+
+  function getReleaseArtist(release) {
+    if (!release) return null;
+    if (release.artist_profile) return release.artist_profile;
+    const bySlug = release.artist_slug && state.artists[release.artist_slug];
+    if (bySlug) return bySlug;
+    return Object.values(state.artists || {}).find((a) => (a.name || "").toLowerCase() === (release.artist || "").toLowerCase()) || null;
+  }
+
+  function getFilteredReleaseTracks(release) {
+    const q = ($("searchRelease") ? $("searchRelease").value : "").trim().toLowerCase();
+    const tier = state.selectedReleaseTier || "all";
+    const lang = state.selectedReleaseLang || "all";
+    return (release.tracks || []).filter((t) => {
+      if (tier === "perfect" && !(t.review_state === "perfect" || t.review_state === "ready_for_release")) return false;
+      if (tier === "good" && t.review_state !== "good") return false;
+      if (tier === "has_notes" && !t.review_notes) return false;
+      if (lang !== "all" && (t.language || "") !== lang) return false;
+      if (!q) return true;
+      return [t.title, t.distrokid_title, t.language, t.bpm, t.key, t.genre, t.style, t.source_set, t.review_notes]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q));
+    });
+  }
+
+  function populateReleaseLangFilter() {
+    const sel = $("filterReleaseLang");
+    if (!sel) return;
+    const rel = getSelectedRelease();
+    const langs = rel ? Array.from(new Set((rel.tracks || []).map((t) => t.language).filter(Boolean))).sort() : [];
+    const cur = state.selectedReleaseLang;
+    sel.innerHTML = "";
+    const allOpt = mkEl("option", "", "All Languages");
+    allOpt.value = "all";
+    sel.appendChild(allOpt);
+    langs.forEach((l) => {
+      const o = mkEl("option", "", l);
+      o.value = l;
+      sel.appendChild(o);
+    });
+    sel.value = langs.includes(cur) ? cur : "all";
+    state.selectedReleaseLang = sel.value;
+  }
+
+  async function refreshReleases() {
+    try {
+      const data = await api("/api/releases");
+      state.releases = (data.releases || []).map((r) => {
+        r.tracks = (r.tracks || []).slice().sort((a, b) => (a.track_num ?? 9999) - (b.track_num ?? 9999));
+        return r;
+      });
+      state.artists = data.artists || {};
+      if (!state.selectedReleaseId || !state.releases.some((r) => r.id === state.selectedReleaseId)) {
+        state.selectedReleaseId = state.releases.length ? state.releases[0].id : null;
+      }
+      if ($("tabReleaseCount")) {
+        $("tabReleaseCount").textContent = String(state.releases.reduce((s, r) => s + (r.track_count || 0), 0));
+      }
+      syncTargetAlbumOptions();
+      syncPlatformPrefButtons();
+      populateReleaseLangFilter();
+      renderReleaseView();
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  function isTrackInRelease(release) {
+    return Boolean(
+      state.currentTrack &&
+        state.currentTrack.rawTrack &&
+        state.currentTrack.rawTrack.collection === "releases" &&
+        state.currentTrack.rawTrack.album_id === release.id
+    );
+  }
+
+  function playReleaseQueue(release, tracks, startIdx = 0, loopAlbum = null) {
+    const playable = tracks.filter((t) => t.has_audio !== false);
+    if (!playable.length) {
+      toast("No playable tracks in this selection", "error");
+      return;
+    }
+    if (loopAlbum !== null) setLoopMode(loopAlbum ? "album" : state.loopMode === "album" ? "off" : state.loopMode);
+    const queue = playable.map((t) => toQueueItemFromAlbumTrack(t));
+    playFromQueue(queue, Math.max(0, Math.min(startIdx, queue.length - 1)));
+  }
+
+  function buildDistroKidSheetText(release) {
+    const f = loadDkFields();
+    const artist = getReleaseArtist(release) || {};
+    const tracks = release.tracks || [];
+    const lines = [];
+    lines.push(`DISTROKID UPLOAD SHEET — ${release.artist} — ${release.title}`);
+    lines.push("=".repeat(64));
+    lines.push(`Artist / Band Name     : ${release.artist}`);
+    lines.push(`Album Title            : ${release.title}`);
+    lines.push(`Release Type           : Album (${tracks.length} songs)`);
+    lines.push(`Total Length           : ${fmtLongDuration(releaseTotalSeconds(release))}`);
+    lines.push(`Primary Genre          : ${release.primary_genre || artist.primary_genre || "Electronic"}`);
+    lines.push(`Secondary Genre        : ${release.secondary_genre || artist.secondary_genre || "Pop"}`);
+    lines.push(`Styles                 : ${(release.styles || []).join(", ")}`);
+    lines.push(`Lyrics Languages       : ${release.languages || ""}`);
+    lines.push(`Songwriter (legal name): ${f.songwriter || "<fill in your legal name>"}`);
+    lines.push(`Record Label           : ${f.label || release.artist}`);
+    lines.push(`Release Date           : ${f.releaseDate || "<choose date>"}`);
+    lines.push(`Explicit               : No (clean) — verify per track`);
+    lines.push(`Cover Songs            : No — all originals`);
+    lines.push(`AI Disclosure          : Vocals & music generated with AI (YuE2) — answer DistroKid's AI questions accordingly`);
+    lines.push("");
+    lines.push("ALBUM DESCRIPTION");
+    lines.push(release.concept || "");
+    if (artist.bio_en) {
+      lines.push("");
+      lines.push("ARTIST BIO (EN)");
+      lines.push(artist.bio_en);
+    }
+    lines.push("");
+    lines.push("TRACKLIST");
+    lines.push("-".repeat(64));
+    tracks.forEach((t) => {
+      const ver = resolveTrackVersion(t);
+      const ext = ((ver && ver.format) || "mp3").toLowerCase();
+      lines.push(
+        `${String(t.track_num).padStart(2, "0")}. ${t.distrokid_title || t.title}  [${fmtTime(trackSeconds(t))}]  ${t.language || ""}  · ${
+          t.review_state_label || ""
+        }`
+      );
+      lines.push(`    File: ${releaseFileBase(t)}.${ext}`);
+    });
+    lines.push("");
+    lines.push("LYRICS (plain, DistroKid format)");
+    lines.push("=".repeat(64));
+    tracks.forEach((t) => {
+      lines.push("");
+      lines.push(`--- ${String(t.track_num).padStart(2, "0")}. ${t.distrokid_title || t.title} ---`);
+      lines.push(t.distrokid_lyrics || "(instrumental / no lyrics)");
+    });
+    lines.push("");
+    return lines.join("\n");
+  }
+
+  function buildTracklistCsv(release) {
+    const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const header = ["track_num", "title", "duration", "seconds", "language", "genre", "bpm", "key", "mark", "explicit", "audio_file", "platforms", "source_set"];
+    const rows = (release.tracks || []).map((t) => {
+      const ver = resolveTrackVersion(t);
+      const ext = ((ver && ver.format) || "mp3").toLowerCase();
+      return [
+        t.track_num,
+        t.distrokid_title || t.title,
+        fmtTime(trackSeconds(t)),
+        Math.round(trackSeconds(t)),
+        t.language,
+        t.genre,
+        t.bpm,
+        t.key,
+        t.review_state,
+        "No",
+        `${releaseFileBase(t)}.${ext}`,
+        (t.available_platforms || []).join("+"),
+        t.source_set || "",
+      ]
+        .map(esc)
+        .join(",");
+    });
+    return "\ufeff" + [header.join(","), ...rows].join("\r\n");
+  }
+
+  async function downloadAllReleaseAudio(release, tracks) {
+    const playable = tracks.filter((t) => t.has_audio !== false);
+    if (!playable.length) return;
+    if (!confirm(`Download ${playable.length} audio file(s) renamed for DistroKid? Your browser may ask to allow multiple downloads.`)) return;
+    for (const t of playable) {
+      const a = document.createElement("a");
+      a.href = releaseDownloadUrl(t);
+      a.download = releaseFileBase(t);
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      await new Promise((r) => setTimeout(r, 700));
+    }
+    toast(`Started ${playable.length} downloads`, "ok");
+  }
+
+  function renderDkField(label, value, hint = "", copyLabel = null) {
+    const card = mkEl("div", "dk-field-card");
+    const top = mkEl("div", "dk-field-top");
+    top.appendChild(mkEl("span", "dk-field-label", label));
+    if (value !== null && value !== undefined && String(value).trim()) {
+      top.appendChild(mkBtn("dk-copy-mini", "Copy", `Copy ${label}`, () => copyText(value, copyLabel || label)));
+    }
+    card.appendChild(top);
+    card.appendChild(mkEl("div", "dk-field-value", value || "—"));
+    if (hint) card.appendChild(mkEl("div", "dk-field-hint", hint));
+    return card;
+  }
+
+  function renderDkInputField(label, fieldName, placeholder, hint, type = "text") {
+    const card = mkEl("div", "dk-field-card");
+    const top = mkEl("div", "dk-field-top");
+    top.appendChild(mkEl("span", "dk-field-label", label));
+    const input = document.createElement("input");
+    input.type = type;
+    input.placeholder = placeholder;
+    input.value = loadDkFields()[fieldName] || "";
+    input.addEventListener("click", (ev) => ev.stopPropagation());
+    input.addEventListener("input", () => saveDkField(fieldName, input.value.trim()));
+    top.appendChild(mkBtn("dk-copy-mini", "Copy", `Copy ${label}`, () => copyText(input.value, label)));
+    card.append(top, input);
+    if (hint) card.appendChild(mkEl("div", "dk-field-hint", hint));
+    return card;
+  }
+
+  function renderReleaseHero(release, visibleTracks) {
+    const artist = getReleaseArtist(release) || {};
+    const hero = mkEl("div", "release-hero-card");
+
+    // Artwork column
+    const artCol = mkEl("div", "release-artwork-col");
+    const frame = mkEl("div", "release-artwork-frame");
+    const artUrl = state.releaseArtMode === "profile" ? artist.profile_preview_url || artist.icon_preview_url : artist.icon_preview_url || artist.profile_preview_url;
+    if (artUrl) {
+      const img = document.createElement("img");
+      img.src = artUrl;
+      img.alt = `${release.artist} artwork`;
+      img.loading = "lazy";
+      frame.appendChild(img);
+    } else {
+      frame.appendChild(mkEl("div", "release-artwork-fallback", "♫"));
+    }
+    artCol.appendChild(frame);
+    const artSwitch = mkEl("div", "release-artwork-switch version-segmented");
+    [["icon", "Icon"], ["profile", "Portrait"]].forEach(([mode, lbl]) => {
+      const b = mkBtn("ver-seg-btn" + (state.releaseArtMode === mode ? " active" : ""), lbl, `Show artist ${lbl.toLowerCase()} image`, () => {
+        state.releaseArtMode = mode;
+        renderReleaseView();
+      });
+      artSwitch.appendChild(b);
+    });
+    artCol.appendChild(artSwitch);
+
+    // Body
+    const body = mkEl("div", "release-hero-body");
+    const top = mkEl("div");
+    const rc = release.review_counts || {};
+    const eyebrow = mkEl("div", "release-eyebrow");
+    eyebrow.appendChild(mkEl("span", "", "Album"));
+    eyebrow.appendChild(mkEl("span", "badge badge-accent mono", `${release.track_count} tracks · ${fmtLongDuration(releaseTotalSeconds(release))}`));
+    if (rc.perfect) eyebrow.appendChild(mkEl("span", "badge badge-state-perfect", `★ ${rc.perfect} Perfect`));
+    if (rc.good) eyebrow.appendChild(mkEl("span", "badge badge-state-good", `✓ ${rc.good} Good`));
+    if (release.review_state) eyebrow.appendChild(mkEl("span", `badge ${getReviewStateMeta(release.review_state).badgeCls}`, getReviewStateMeta(release.review_state).label));
+    top.appendChild(eyebrow);
+    top.appendChild(mkEl("h2", "release-hero-title", release.title));
+    top.appendChild(mkEl("div", "release-hero-artist", release.artist));
+    const genreLine = [release.primary_genre, release.secondary_genre].filter(Boolean).join(" / ");
+    const subBits = [genreLine, (release.styles || []).join(" · "), release.languages].filter(Boolean);
+    if (subBits.length) top.appendChild(mkEl("div", "album-sub muted", subBits.join("  ·  ")));
+    if (release.concept) top.appendChild(mkEl("p", "release-hero-concept", release.concept));
+    body.appendChild(top);
+
+    // Play bar
+    const bar = mkEl("div", "release-play-bar");
+    const inRelease = isTrackInRelease(release);
+    const isPlaying = inRelease && !audioEl.paused;
+    const playBtn = mkBtn("btn-primary btn-compact", isPlaying ? "❚❚ Pause" : inRelease ? "▶ Resume" : "▶ Play Album", "Play the release from #01 in order", () => {
+      if (inRelease) togglePlayPause();
+      else playReleaseQueue(release, visibleTracks, 0, null);
+    });
+    const loopActive = state.loopMode === "album" && inRelease;
+    const loopBtn = mkBtn(
+      "btn-loop-album" + (loopActive ? " active" : ""),
+      loopActive ? "🔁 Looping Album" : "🔁 Loop Album",
+      loopActive ? "Album loop is ON — click to turn loop off" : "Play the whole album continuously in a loop (restarts at #01 after the last track)",
+      () => {
+        if (loopActive) {
+          setLoopMode("off");
+          renderReleaseView();
+          toast("Album loop off", "info");
+        } else if (inRelease) {
+          setLoopMode("album");
+          renderReleaseView();
+          toast("Album loop on — playback will restart from the first track", "ok");
+        } else {
+          playReleaseQueue(release, visibleTracks, 0, true);
+          toast("Looping album continuously", "ok");
+        }
+      }
+    );
+    const perfectTracks = (release.tracks || []).filter((t) => t.review_state === "perfect" || t.review_state === "ready_for_release");
+    const perfectBtn = mkBtn("btn-secondary btn-compact", `★ Play Perfect (${perfectTracks.length})`, "Play only the Perfect-marked tracks", () =>
+      playReleaseQueue(release, perfectTracks, 0, null)
+    );
+    const shuffleBtn = mkBtn("btn-secondary btn-compact", "⇄ Shuffle", "Play visible tracks in random order", () => {
+      const shuffled = visibleTracks.slice();
+      for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+      }
+      playReleaseQueue(release, shuffled, 0, null);
+    });
+    bar.append(playBtn, loopBtn, perfectBtn, shuffleBtn);
+    body.appendChild(bar);
+
+    hero.append(artCol, body);
+    return hero;
+  }
+
+  function renderDistroKidSheet(release, visibleTracks) {
+    const artist = getReleaseArtist(release) || {};
+    const sheet = mkEl("div", "dk-sheet" + (state.dkSheetCollapsed ? " collapsed" : ""));
+    const header = mkEl("div", "dk-sheet-header");
+    const title = mkEl("div", "dk-sheet-title", `${state.dkSheetCollapsed ? "▸" : "▾"} 📦 DistroKid Upload Info`);
+    header.appendChild(title);
+    const actions = mkEl("div", "dk-art-row");
+    actions.append(
+      mkBtn("btn-secondary btn-compact", "📋 Copy Full Sheet", "Copy all album fields, tracklist & lyrics as text", () =>
+        copyText(buildDistroKidSheetText(release), "DistroKid upload sheet")
+      ),
+      mkBtn("btn-secondary btn-compact", "⬇ Sheet .txt", "Download the full upload sheet as a text file", () =>
+        downloadBlob(sanitizeFileName(`${release.artist} - ${release.title} - DistroKid Sheet`) + ".txt", buildDistroKidSheetText(release))
+      ),
+      mkBtn("btn-secondary btn-compact", "⬇ Tracklist .csv", "Download tracklist spreadsheet", () =>
+        downloadBlob(sanitizeFileName(`${release.artist} - ${release.title} - Tracklist`) + ".csv", buildTracklistCsv(release), "text/csv;charset=utf-8")
+      ),
+      mkBtn("btn-move btn-move-final", `⬇ All Audio (${visibleTracks.filter((t) => t.has_audio !== false).length})`, "Download every visible track renamed as '## - Artist - Title'", () =>
+        downloadAllReleaseAudio(release, visibleTracks)
+      )
+    );
+    header.appendChild(actions);
+    header.addEventListener("click", () => {
+      state.dkSheetCollapsed = !state.dkSheetCollapsed;
+      renderReleaseView();
+    });
+    sheet.appendChild(header);
+
+    const body = mkEl("div", "dk-sheet-body");
+    const formats = Array.from(new Set((release.tracks || []).map((t) => (resolveTrackVersion(t) || {}).format).filter(Boolean)));
+    body.appendChild(
+      mkEl(
+        "div",
+        "dk-tip-banner",
+        `Copy each field into DistroKid's upload form in order. Tracks are pre-sequenced (#01–#${String(release.review_counts?.perfect || 0).padStart(2, "0")} ★ Perfect first, then ✓ Good). ` +
+          `Audio files are ${formats.join("/") || "MP3"} — DistroKid accepts MP3, but WAV/FLAC is preferred if you have lossless masters. ` +
+          `Songwriter must be a real legal name, and artwork must be 3000×3000 with no URLs/social handles. Review DistroKid's current AI-content questions before submitting.`
+      )
+    );
+
+    // Your inputs
+    const inputsGrid = mkEl("div", "dk-fields-grid");
+    inputsGrid.append(
+      renderDkInputField("Songwriter (legal name) *", "songwriter", "e.g. First Last", "Required by DistroKid for every track — real name, not the artist name"),
+      renderDkInputField("Record Label (optional)", "label", release.artist, "Leave blank to default to the artist name"),
+      renderDkInputField("Release Date", "releaseDate", "", "Pick ≥ 2–3 weeks ahead for playlist pitching", "date")
+    );
+    body.appendChild(inputsGrid);
+
+    // Album fields
+    const grid = mkEl("div", "dk-fields-grid");
+    grid.append(
+      renderDkField("Artist / Band Name", release.artist, "Use exactly the same spelling on every release"),
+      renderDkField("Album Title", release.title),
+      renderDkField("Release Type", `Album · ${release.track_count} songs`),
+      renderDkField("Total Length", fmtLongDuration(releaseTotalSeconds(release))),
+      renderDkField("Primary Genre", release.primary_genre || artist.primary_genre || "Electronic"),
+      renderDkField("Secondary Genre", release.secondary_genre || artist.secondary_genre || "Pop"),
+      renderDkField("Album Title Language", "English"),
+      renderDkField("Lyrics Languages", release.languages),
+      renderDkField("Explicit Lyrics", "No (Clean)", "Default — double-check each song before submitting"),
+      renderDkField("Cover Songs", "No — all originals"),
+      renderDkField("Instrumental", "No — all tracks have vocals"),
+      renderDkField("Styles / Tags", (release.styles || []).join(", "))
+    );
+    body.appendChild(grid);
+
+    // Description & bios
+    const bioGrid = mkEl("div", "dk-bio-grid");
+    const mkBio = (lbl, text) => {
+      const box = mkEl("div", "dk-bio-box");
+      const top = mkEl("div", "dk-field-top");
+      top.appendChild(mkEl("span", "dk-field-label", lbl));
+      if (text) top.appendChild(mkBtn("dk-copy-mini", "Copy", `Copy ${lbl}`, () => copyText(text, lbl)));
+      box.append(top, mkEl("p", "dk-bio-text", text || "—"));
+      return box;
+    };
+    bioGrid.append(mkBio("Album Description", release.concept), mkBio("Artist Bio (EN)", artist.bio_en), mkBio("Artist Bio (UA)", artist.bio_ua));
+    body.appendChild(bioGrid);
+
+    // Artwork downloads
+    const artBox = mkEl("div", "dk-bio-box");
+    artBox.appendChild(mkEl("span", "dk-field-label", "Artwork Files (artist assets — 1:1, no text)"));
+    const artRow = mkEl("div", "dk-art-row");
+    const addArt = (map, kind) => {
+      Object.entries(map || {})
+        .sort((a, b) => parseInt(b[0], 10) - parseInt(a[0], 10))
+        .forEach(([res, info]) => {
+          const a = mkEl("a", "btn-dk-chip", `⬇ ${kind} ${res} (${info.size_mb} MB)`);
+          a.href = `${info.url}?download=1`;
+          a.download = info.filename;
+          a.title = res === "3000x3000" ? "Recommended for DistroKid cover art" : info.filename;
+          artRow.appendChild(a);
+        });
+    };
+    addArt(artist.icon_images, "Icon");
+    addArt(artist.profile_images, "Portrait");
+    if (!artRow.children.length) artRow.appendChild(mkEl("span", "muted", "No artist artwork found in albums/artists/"));
+    artBox.appendChild(artRow);
+    artBox.appendChild(
+      mkEl("div", "dk-field-hint", "Album cover: use a 3000×3000 image (DistroKid minimum). These are artist assets — a dedicated album cover is recommended if you have one.")
+    );
+    body.appendChild(artBox);
+
+    sheet.appendChild(body);
+    return sheet;
+  }
+
+  function renderReleaseTrackCard(release, track, queueTracks) {
+    const hasAudio = track.has_audio !== false;
+    const activeVer = hasAudio ? resolveTrackVersion(track) : null;
+    const gkey = trackGroupKey(track);
+    const isCurrent = Boolean(state.currentTrack && state.currentTrack.groupKey === gkey);
+    const isPlaying = isCurrent && !audioEl.paused;
+    const stMeta = getReviewStateMeta(track.review_state);
+    const reviewKey = track.review_key || track.txt_stem || track.track_id;
+
+    const card = mkEl("div", "song-card" + (isCurrent ? " playing" : "") + (stMeta.cardCls ? ` ${stMeta.cardCls}` : ""));
+    card.appendChild(mkEl("span", "release-track-num mono", track.track_num != null ? String(track.track_num).padStart(2, "0") : "—"));
+
+    const playBtn = mkBtn("play-circle", isPlaying ? "❚❚" : "▶", isPlaying ? "Pause" : "Play from this track", () => {
+      if (isCurrent) {
+        togglePlayPause();
+        return;
+      }
+      const playable = queueTracks.filter((t) => t.has_audio !== false);
+      const idx = playable.findIndex((t) => trackGroupKey(t) === gkey);
+      playReleaseQueue(release, playable, Math.max(0, idx), null);
+    });
+    if (!hasAudio) playBtn.disabled = true;
+    card.appendChild(playBtn);
+
+    const info = mkEl("div", "song-info");
+    const titleLine = mkEl("div", "song-title-line");
+    titleLine.appendChild(mkEl("span", "song-title", track.distrokid_title || track.title));
+    if (track.source_set) {
+      const src = mkEl("span", "track-timestamp mono", `from ${track.source_set.replace(/^opposites-/, "")} #${String(track.source_track_num || "").padStart(2, "0")}`);
+      src.title = `Originally ${track.source_set}`;
+      titleLine.appendChild(src);
+    }
+    info.appendChild(titleLine);
+    info.appendChild(mkEl("div", "song-style", track.genre || track.style || ""));
+
+    const badges = mkEl("div", "badges-row");
+    if (hasAudio) badges.appendChild(mkEl("span", "badge badge-accent mono", fmtTime(activeVer.audio_seconds)));
+    if (hasAudio && activeVer.truncated) badges.appendChild(mkEl("span", "badge badge-truncated", "⚠ Truncated"));
+    if (track.language) badges.appendChild(mkEl("span", "badge", track.language));
+    if (track.bpm) badges.appendChild(mkEl("span", "badge mono", track.bpm));
+    if (track.key) badges.appendChild(mkEl("span", "badge mono", track.key));
+    (track.available_platforms || []).forEach((p) => {
+      const ver = (track.versions || {})[p];
+      if (!ver) return;
+      const isVerActive = activeVer && activeVer.key === p;
+      const isVerPlaying = isCurrent && state.currentTrack.versionKey === p && !audioEl.paused;
+      const b = mkBtn(
+        `ver-pill ver-${p}` + (isVerActive ? " active" : "") + (isVerPlaying ? " playing" : ""),
+        `${isVerPlaying ? "❚❚" : "▶"} ${platformIcon(p)} ${platformLabel(p)} · ${fmtTime(ver.audio_seconds)}`,
+        `Listen to ${platformLabel(p)} version (${ver.track_id})`,
+        () => {
+          state.selectedTrackVersion[gkey] = p;
+          const playable = queueTracks.filter((t) => t.has_audio !== false);
+          const queue = playable.map((t) =>
+            trackGroupKey(t) === gkey ? toQueueItemFromAlbumTrack(t, p) : toQueueItemFromAlbumTrack(t)
+          );
+          const idx = Math.max(0, playable.findIndex((t) => trackGroupKey(t) === gkey));
+          const targetId = queue[idx] && queue[idx].id;
+          if (state.currentTrack && state.currentTrack.id === targetId) {
+            togglePlayPause();
+            return;
+          }
+          playFromQueue(queue, idx);
+        }
+      );
+      badges.appendChild(b);
+    });
+    info.appendChild(badges);
+
+    if (track.review_notes) info.appendChild(mkEl("div", "review-note-banner", `📝 ${track.review_notes}`));
+
+    // Per-track DistroKid strip
+    const storeTitle = track.distrokid_main_title || track.distrokid_title || track.title;
+    const fullTitle = track.distrokid_title || track.title;
+    const dk = mkEl("div", "dk-track-bar");
+    dk.appendChild(mkEl("span", "dk-track-label", "DistroKid"));
+    dk.appendChild(
+      mkBtn("btn-dk-chip", `📋 Title: ${storeTitle}`, `Copy store-clean title "${storeTitle}"`, () =>
+        copyText(storeTitle, `store title #${track.track_num}`)
+      )
+    );
+    if (fullTitle && fullTitle !== storeTitle) {
+      dk.appendChild(
+        mkBtn("btn-dk-chip", "📋 Bilingual Title", `Copy full title "${fullTitle}"`, () =>
+          copyText(fullTitle, `full title #${track.track_num}`)
+        )
+      );
+    }
+    dk.appendChild(
+      mkBtn("btn-dk-chip", "📋 Lyrics", "Copy plain lyrics (section tags removed for DistroKid)", () =>
+        copyText(track.distrokid_lyrics || "", `lyrics #${track.track_num}`)
+      )
+    );
+    if (hasAudio) {
+      const dl = mkEl("a", "btn-dk-chip dk-audio-dl", `⬇ ${releaseFileBase(track)}.${(activeVer.format || "mp3").toLowerCase()}`);
+      dl.href = releaseDownloadUrl(track, activeVer);
+      dl.download = releaseFileBase(track);
+      dl.title = `Download ${activeVer.label} version renamed for upload`;
+      dl.addEventListener("click", (ev) => ev.stopPropagation());
+      dk.appendChild(dl);
+    }
+    info.appendChild(dk);
+
+    const actions = mkEl("div", "song-actions");
+    actions.appendChild(
+      createStateSelectEl(track.review_state || "", `Set mark for "${track.title}"`, (val) =>
+        saveTrackReview(track.album_id, reviewKey, { state: val }, track.title, "releases")
+      )
+    );
+    actions.appendChild(mkBtn("btn-icon", "☰", "Inspect lyrics, versions, concept & style prompt", () => openAlbumTrackModal(track, activeVer ? activeVer.key : null)));
+
+    card.append(info, actions);
+    return card;
+  }
+
+  function renderReleaseView() {
+    const content = $("releaseContent");
+    if (!content) return;
+    const tabsEl = $("releaseSelectorTabs");
+    const summary = $("releaseSummaryBadge");
+
+    if (!state.releases.length) {
+      if (summary) summary.textContent = "0";
+      if (tabsEl) tabsEl.classList.add("hidden");
+      content.innerHTML = `
+        <div class="empty-state">
+          <div class="empty-icon">🚀</div>
+          <div class="empty-title">No releases found</div>
+          <p class="muted">Place release album folders inside <code>albums/release/</code>.</p>
+        </div>`;
+      return;
+    }
+
+    const release = getSelectedRelease();
+    if (summary) summary.textContent = `${state.releases.length} release${state.releases.length > 1 ? "s" : ""} · ${release.track_count} tracks`;
+
+    if (tabsEl) {
+      tabsEl.innerHTML = "";
+      tabsEl.classList.toggle("hidden", state.releases.length < 2);
+      state.releases.forEach((r) => {
+        const b = mkBtn("album-tab" + (r.id === release.id ? " active" : ""), "", `${r.artist} — ${r.title}`, () => {
+          state.selectedReleaseId = r.id;
+          populateReleaseLangFilter();
+          renderReleaseView();
+        });
+        b.append(mkEl("span", "album-tab-name", `${r.artist} — ${r.title}`), mkEl("span", "album-tab-count mono", r.track_count));
+        tabsEl.appendChild(b);
+      });
+    }
+
+    const visible = getFilteredReleaseTracks(release);
+    const scrollY = window.scrollY;
+    content.innerHTML = "";
+    content.appendChild(renderReleaseHero(release, visible));
+    content.appendChild(renderDistroKidSheet(release, visible));
+
+    const tiers = [
+      { key: "perfect", cls: "tier-perfect", label: "★ Part I — Perfect", match: (t) => t.review_state === "perfect" || t.review_state === "ready_for_release" },
+      { key: "good", cls: "tier-good", label: "✓ Part II — Good", match: (t) => t.review_state === "good" },
+      { key: "other", cls: "", label: "Other / Unmarked", match: (t) => !["perfect", "ready_for_release", "good"].includes(t.review_state) },
+    ];
+    let anyShown = false;
+    tiers.forEach((tier) => {
+      const tierTracks = visible.filter(tier.match);
+      if (!tierTracks.length) return;
+      anyShown = true;
+      const sec = mkEl("div", "release-tier-section");
+      const head = mkEl("div", `release-tier-header ${tier.cls}`);
+      const nums = tierTracks.map((t) => t.track_num).filter((n) => n != null);
+      const range = nums.length ? ` (#${String(Math.min(...nums)).padStart(2, "0")}–#${String(Math.max(...nums)).padStart(2, "0")})` : "";
+      head.appendChild(mkEl("div", "release-tier-title", `${tier.label}${range}`));
+      const headRight = mkEl("div", "dk-art-row");
+      const tierSecs = tierTracks.reduce((s, t) => s + trackSeconds(t), 0);
+      headRight.appendChild(mkEl("span", "badge mono", `${tierTracks.length} tracks · ${fmtLongDuration(tierSecs)}`));
+      headRight.appendChild(mkBtn("btn-secondary btn-compact", "▶ Play Part", `Play ${tier.label}`, () => playReleaseQueue(release, tierTracks, 0, null)));
+      head.appendChild(headRight);
+      sec.appendChild(head);
+      tierTracks.forEach((t) => sec.appendChild(renderReleaseTrackCard(release, t, visible)));
+      content.appendChild(sec);
+    });
+    if (!anyShown) {
+      content.appendChild(mkEl("div", "empty-state", "No tracks match the current filters."));
+    }
+    if (Math.abs(window.scrollY - scrollY) > 2) window.scrollTo(0, scrollY);
+  }
+
+  // --- Loop Mode (Off / Album / Track) ---
+  function setLoopMode(mode) {
+    const next = mode === "album" || mode === "track" ? mode : "off";
+    state.loopMode = next;
+    localStorage.setItem("yue2_loop_mode", next);
+    audioEl.loop = next === "track";
+    syncPlayerQueueUI();
+  }
+
+  function cycleLoopMode() {
+    const order = ["off", "album", "track"];
+    const idx = order.indexOf(state.loopMode);
+    setLoopMode(order[(idx + 1) % order.length]);
+    const labels = { off: "Loop off", album: "Looping whole album / queue", track: "Looping current track" };
+    toast(labels[state.loopMode], "info");
+    if (state.activeTab === "release") renderReleaseView();
   }
 
   async function playGeneratedSongById(songId, albumId = null, albumTrackId = null) {
@@ -1651,11 +2421,37 @@
             togglePlayPause();
           } else {
             state.collapsedAlbums.delete(album.id);
-            const queue = playableAlbumTracks.map(toQueueItemFromAlbumTrack);
+            const queue = playableAlbumTracks.map((t) => toQueueItemFromAlbumTrack(t));
             playFromQueue(queue, 0);
           }
         });
         headerActions.appendChild(playAlbumBtn);
+
+        const isLoopingThisAlbum = isAlbumActive && state.loopMode === "album";
+        const loopAlbumBtn = document.createElement("button");
+        loopAlbumBtn.type = "button";
+        loopAlbumBtn.className = "btn-secondary btn-compact album-play-btn" + (isLoopingThisAlbum ? " active" : "");
+        loopAlbumBtn.textContent = isLoopingThisAlbum ? "🔁 Looping" : "🔁 Loop";
+        loopAlbumBtn.title = "Play all tracks in this album continuously in a loop";
+        loopAlbumBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          if (isLoopingThisAlbum) {
+            setLoopMode("off");
+            renderAlbumList();
+            toast("Album loop off", "info");
+          } else if (isAlbumActive) {
+            setLoopMode("album");
+            renderAlbumList();
+            toast(`Looping "${album.title}"`, "ok");
+          } else {
+            state.collapsedAlbums.delete(album.id);
+            setLoopMode("album");
+            const queue = playableAlbumTracks.map((t) => toQueueItemFromAlbumTrack(t));
+            playFromQueue(queue, 0);
+            toast(`Looping "${album.title}"`, "ok");
+          }
+        });
+        headerActions.appendChild(loopAlbumBtn);
       } else if (tracks.length > 0) {
         const loadFirstBtn = document.createElement("button");
         loadFirstBtn.type = "button";
@@ -2449,7 +3245,11 @@
             cpPill.title = counterpartAct.tooltip;
             if (counterpartAct.enabled) {
               cpPill.addEventListener("click", () =>
-                triggerCounterpartGeneration(detail.album_id, counterpartAct.sourceVer.track_id)
+                triggerCounterpartGeneration(
+                  detail.album_id,
+                  counterpartAct.sourceVer.track_id,
+                  detail.collection || "albums"
+                )
               );
             }
             verBar.appendChild(cpPill);
@@ -2464,7 +3264,12 @@
             cpFooterBtn.textContent = counterpartAct.label;
             cpFooterBtn.title = counterpartAct.tooltip;
             cpFooterBtn.onclick = counterpartAct.enabled
-              ? () => triggerCounterpartGeneration(detail.album_id, counterpartAct.sourceVer.track_id)
+              ? () =>
+                  triggerCounterpartGeneration(
+                    detail.album_id,
+                    counterpartAct.sourceVer.track_id,
+                    detail.collection || "albums"
+                  )
               : null;
           } else {
             cpFooterBtn.classList.add("hidden");
@@ -2476,10 +3281,11 @@
         const remixEl = $("modalRemixBtn");
         const hostPlat = getHostPlatformTag();
         const modalLoadNoun = detail.instrumental ? "Prompt" : "Lyrics";
+        const isRelModal = detail.collection === "releases";
         if (hasAudio) {
           dlEl.classList.remove("hidden");
-          dlEl.href = effAudioUrl;
-          dlEl.download = `${detail.album_id}-${effTrackId}`;
+          dlEl.href = isRelModal ? releaseDownloadUrl(detail, ver) : effAudioUrl;
+          dlEl.download = isRelModal ? releaseFileBase(detail) : `${detail.album_id}-${effTrackId}`;
           dlEl.textContent = `Download ${vkey === "mac" || vkey === "win" ? platformLabel(vkey) + " " : ""}${effFormat}`;
           remixEl.className = "btn-secondary";
           remixEl.textContent = `✦ Load ${modalLoadNoun} into Create (→ _${hostPlat})`;
@@ -2499,11 +3305,15 @@
         modalStateSel.className = `state-select ${getReviewStateMeta(curState).cls}`;
         modalNotesIn.value = detail.review_notes || "";
       }
+      const isRel = detail.collection === "releases";
       if ($("modalMoveFinalBtn")) {
-        $("modalMoveFinalBtn").classList.toggle("hidden", detail.album_id === "final");
+        $("modalMoveFinalBtn").classList.toggle("hidden", isRel || detail.album_id === "final");
       }
       if ($("modalMoveGoodBtn")) {
-        $("modalMoveGoodBtn").classList.toggle("hidden", detail.album_id === "good");
+        $("modalMoveGoodBtn").classList.toggle("hidden", isRel || detail.album_id === "good");
+      }
+      if ($("modalDeleteTrackBtn")) {
+        $("modalDeleteTrackBtn").classList.toggle("hidden", isRel);
       }
       $("detailModal").classList.remove("hidden");
     } catch (err) {
@@ -2559,22 +3369,31 @@
 
     const prevBtn = $("playerPrevBtn");
     const nextBtn = $("playerNextBtn");
-    const hasQueue = state.playQueue.length > 1;
+    const hasQueue = state.playQueue.length > 1 || (state.playQueue.length === 1 && state.loopMode === "album");
     if (prevBtn) prevBtn.disabled = !state.currentTrack;
     if (nextBtn) nextBtn.disabled = !hasQueue;
+
+    const loopBtn = $("playerLoopBtn");
+    if (loopBtn) {
+      const mode = state.loopMode || "off";
+      loopBtn.classList.toggle("loop-album", mode === "album");
+      loopBtn.classList.toggle("loop-track", mode === "track");
+      loopBtn.textContent = mode === "album" ? "🔁 Loop: Album" : mode === "track" ? "🔂 Loop: Track" : "↻ Loop: Off";
+      loopBtn.title = "Cycle loop mode: Off → Album (whole queue) → Track";
+    }
 
     renderPlayerVersionSwitch();
 
     if (state.currentTrack) {
       let sub = state.currentTrack.baseSubtitle || state.currentTrack.subtitle || "";
-      if (
-        state.autoPlayNext &&
-        !audioEl.loop &&
-        state.playQueueIndex >= 0 &&
-        state.playQueueIndex + 1 < state.playQueue.length
-      ) {
-        const upNext = state.playQueue[state.playQueueIndex + 1];
-        sub = `${sub} · Next: ${upNext.title}`;
+      const continuing = (state.autoPlayNext || state.loopMode === "album") && state.loopMode !== "track";
+      if (continuing && state.playQueueIndex >= 0 && state.playQueue.length > 1) {
+        const nextIdx = state.playQueueIndex + 1;
+        if (nextIdx < state.playQueue.length) {
+          sub = `${sub} · Next: ${state.playQueue[nextIdx].title}`;
+        } else if (state.loopMode === "album") {
+          sub = `${sub} · Next (loop): ${state.playQueue[0].title}`;
+        }
       }
       $("playerSubtitle").textContent = sub;
     }
@@ -2607,7 +3426,7 @@
     const nextIdx = state.playQueueIndex + 1;
     if (nextIdx < state.playQueue.length) {
       playFromQueue(state.playQueue, nextIdx);
-    } else if (manual) {
+    } else if (manual || state.loopMode === "album") {
       playFromQueue(state.playQueue, 0);
     }
   }
@@ -2643,9 +3462,11 @@
       await audioEl.play();
     } catch (_) {}
     renderAlbumList();
+    if (state.activeTab === "release") renderReleaseView();
     requestAnimationFrame(() => {
-      const activeCard = document.querySelector(".song-card.playing");
-      if (state.activeTab === "albums" && activeCard) {
+      const viewId = state.activeTab === "release" ? "releaseView" : state.activeTab === "albums" ? "albumsView" : null;
+      const activeCard = viewId ? document.querySelector(`#${viewId} .song-card.playing`) : null;
+      if (activeCard) {
         activeCard.scrollIntoView({ block: "nearest", behavior: "smooth" });
       }
     });
@@ -2757,7 +3578,7 @@
     });
     es.addEventListener("songs_updated", async (e) => {
       const payload = JSON.parse(e.data);
-      await refreshAlbums();
+      await Promise.all([refreshAlbums(), refreshReleases()]);
       if (payload.song_id) {
         const isMidBatch = Boolean(payload.batch_active || (payload.batch_total && payload.batch_total > 1));
         const playerIdle = !state.currentTrack || audioEl.paused;
@@ -2773,6 +3594,9 @@
     es.addEventListener("albums_updated", () => {
       refreshAlbums();
     });
+    es.addEventListener("releases_updated", () => {
+      refreshReleases();
+    });
     es.onerror = () => {
       es.close();
       setTimeout(connectEvents, 3000);
@@ -2782,6 +3606,7 @@
   // --- Wire Events ---
   $("tabCreate").addEventListener("click", () => switchTab("create"));
   if ($("tabAlbums")) $("tabAlbums").addEventListener("click", () => switchTab("albums"));
+  if ($("tabRelease")) $("tabRelease").addEventListener("click", () => switchTab("release"));
   $("tabAnalyze").addEventListener("click", () => switchTab("analyze"));
 
   $("generateForm").addEventListener("submit", submitGenerate);
@@ -2868,16 +3693,19 @@
   $("songTitle").addEventListener("input", updateOutputPreview);
   if ($("targetAlbumSelect")) $("targetAlbumSelect").addEventListener("change", updateOutputPreview);
   if ($("targetStemInput")) $("targetStemInput").addEventListener("input", updateOutputPreview);
-  document.querySelectorAll("#platformPrefGroup .ver-seg-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.preferredPlatform = btn.dataset.plat || "auto";
-      localStorage.setItem("yue2_preferred_platform", state.preferredPlatform);
-      // Clear per-card manual overrides when switching global preference so all cards follow the preference
-      state.selectedTrackVersion = {};
-      syncPlatformPrefButtons();
-      renderAlbumList();
+  document
+    .querySelectorAll("#platformPrefGroup .ver-seg-btn, #releasePlatformPrefGroup .ver-seg-btn")
+    .forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.preferredPlatform = btn.dataset.plat || "auto";
+        localStorage.setItem("yue2_preferred_platform", state.preferredPlatform);
+        // Clear per-card manual overrides when switching global preference so all cards follow the preference
+        state.selectedTrackVersion = {};
+        syncPlatformPrefButtons();
+        renderAlbumList();
+        renderReleaseView();
+      });
     });
-  });
   $("clearStyleBtn").addEventListener("click", () => {
     $("styleInput").value = "";
     highlightActiveChips();
@@ -2927,6 +3755,27 @@
     await refreshAlbums();
     toast("Refreshed albums list", "info");
   });
+  if ($("searchRelease")) {
+    $("searchRelease").addEventListener("input", renderReleaseView);
+  }
+  if ($("filterReleaseTier")) {
+    $("filterReleaseTier").addEventListener("change", (e) => {
+      state.selectedReleaseTier = e.target.value || "all";
+      renderReleaseView();
+    });
+  }
+  if ($("filterReleaseLang")) {
+    $("filterReleaseLang").addEventListener("change", (e) => {
+      state.selectedReleaseLang = e.target.value || "all";
+      renderReleaseView();
+    });
+  }
+  if ($("refreshReleasesBtn")) {
+    $("refreshReleasesBtn").addEventListener("click", async () => {
+      await refreshReleases();
+      toast("Refreshed releases", "info");
+    });
+  }
 
   document.addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && state.activeTab === "create") {
@@ -2941,31 +3790,37 @@
   $("playerAutoNextBtn").addEventListener("click", () => {
     state.autoPlayNext = !state.autoPlayNext;
     localStorage.setItem("yue2_auto_play_next", state.autoPlayNext ? "1" : "0");
-    if (state.autoPlayNext && audioEl.loop) {
-      audioEl.loop = false;
-      $("playerLoopBtn").classList.remove("active");
+    if (state.autoPlayNext && state.loopMode === "track") {
+      setLoopMode("off");
     }
     syncPlayerQueueUI();
   });
   audioEl.addEventListener("play", () => {
     $("playerPlayBtn").textContent = "❚❚";
     renderAlbumList();
+    if (state.activeTab === "release") renderReleaseView();
   });
   audioEl.addEventListener("pause", () => {
     $("playerPlayBtn").textContent = "▶";
     renderAlbumList();
+    if (state.activeTab === "release") renderReleaseView();
   });
   audioEl.addEventListener("ended", () => {
-    if (audioEl.loop) return;
-    if (state.autoPlayNext && state.playQueue.length > 0) {
+    if (audioEl.loop || state.loopMode === "track") return;
+    if (state.playQueue.length > 0 && (state.autoPlayNext || state.loopMode === "album")) {
       const nextIdx = state.playQueueIndex + 1;
       if (nextIdx < state.playQueue.length) {
         playFromQueue(state.playQueue, nextIdx);
         return;
       }
+      if (state.loopMode === "album") {
+        playFromQueue(state.playQueue, 0);
+        return;
+      }
     }
     $("playerPlayBtn").textContent = "▶";
     renderAlbumList();
+    if (state.activeTab === "release") renderReleaseView();
   });
   audioEl.addEventListener("loadedmetadata", () => {
     $("playerDuration").textContent = fmtTime(audioEl.duration);
@@ -2978,11 +3833,7 @@
   $("playerVolume").addEventListener("input", (e) => {
     audioEl.volume = Number(e.target.value);
   });
-  $("playerLoopBtn").addEventListener("click", () => {
-    audioEl.loop = !audioEl.loop;
-    $("playerLoopBtn").classList.toggle("active", audioEl.loop);
-    syncPlayerQueueUI();
-  });
+  $("playerLoopBtn").addEventListener("click", cycleLoopMode);
   $("waveformContainer").addEventListener("click", (e) => {
     if (!audioEl.duration) return;
     const rect = e.currentTarget.getBoundingClientRect();
@@ -2999,10 +3850,27 @@
   });
   $("copyAbcBtn").addEventListener("click", async () => {
     if (state.modalSong && state.modalSong.abc) {
-      await navigator.clipboard.writeText(state.modalSong.abc);
-      toast("Copied ABC score to clipboard", "ok");
+      await copyText(state.modalSong.abc, "ABC score");
     }
   });
+  if ($("copyDkLyricsBtn")) {
+    $("copyDkLyricsBtn").addEventListener("click", () => {
+      if (!state.modalSong) return;
+      const plain =
+        state.modalSong.distrokid_lyrics ||
+        String(state.modalSong.lyrics || "")
+          .replace(/^\s*\[[^\]]+\]\s*$/gm, "")
+          .replace(/\n{3,}/g, "\n\n")
+          .trim();
+      copyText(plain, "DistroKid plain lyrics");
+    });
+  }
+  if ($("copyRawLyricsBtn")) {
+    $("copyRawLyricsBtn").addEventListener("click", () => {
+      if (!state.modalSong) return;
+      copyText(state.modalSong.lyrics || "", "Studio lyrics");
+    });
+  }
   $("modalRemixBtn").addEventListener("click", () => {
     if (!state.modalSong) return;
     const s = state.modalSong;
@@ -3040,7 +3908,7 @@
       const val = e.target.value;
       $("modalStateSelect").className = `state-select ${getReviewStateMeta(val).cls}`;
       const rKey = s.review_key || s.txt_stem || s.track_id;
-      await saveTrackReview(s.album_id, rKey, { state: val }, s.title);
+      await saveTrackReview(s.album_id, rKey, { state: val }, s.title, s.collection || "albums");
     });
   }
   if ($("modalSaveNotesBtn") && $("modalNotesInput")) {
@@ -3048,7 +3916,13 @@
       if (!state.modalSong) return;
       const s = state.modalSong;
       const rKey = s.review_key || s.txt_stem || s.track_id;
-      await saveTrackReview(s.album_id, rKey, { notes: $("modalNotesInput").value }, s.title);
+      await saveTrackReview(
+        s.album_id,
+        rKey,
+        { notes: $("modalNotesInput").value },
+        s.title,
+        s.collection || "albums"
+      );
     };
     $("modalSaveNotesBtn").addEventListener("click", submitModalNotes);
     $("modalNotesInput").addEventListener("keydown", (ev) => {
@@ -3062,11 +3936,12 @@
   // --- Bootstrap ---
   async function init() {
     const initialHash = (window.location.hash || "").replace(/^#/, "").toLowerCase();
-    if (initialHash === "albums" || initialHash === "analyze") {
+    if (initialHash === "albums" || initialHash === "release" || initialHash === "analyze") {
       switchTab(initialHash);
     } else {
       switchTab("create");
     }
+    audioEl.loop = state.loopMode === "track";
     syncPlayerQueueUI();
     try {
       const [presets, sys, models, job, analysisJob] = await Promise.all([
@@ -3081,7 +3956,7 @@
       renderModels(models);
       renderJob(job);
       renderAnalysisJob(analysisJob);
-      await Promise.all([refreshAlbums(), refreshAnalyses()]);
+      await Promise.all([refreshAlbums(), refreshReleases(), refreshAnalyses()]);
       connectEvents();
     } catch (err) {
       toast(`Startup error: ${err.message}`, "error");

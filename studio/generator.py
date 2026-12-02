@@ -48,15 +48,38 @@ def _sanitize_stem(text: str, fallback: str = "track") -> str:
     return (cleaned[:80] or fallback).strip("_-") or fallback
 
 
-def _is_safe_album_id(album_id: str) -> bool:
-    return (
-        bool(album_id)
-        and album_id not in {".", ".."}
-        and "/" not in album_id
-        and "\\" not in album_id
-        and not album_id.startswith(".")
-        and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}", album_id))
-    )
+def _resolve_target_album_dir(album_id: str, albums_dir: Path = ALBUMS_DIR) -> tuple[str, Path] | None:
+    cleaned = (album_id or "").strip().replace("\\", "/")
+    if not cleaned:
+        return None
+    base_albums = albums_dir.resolve()
+    parts = cleaned.split("/")
+    if len(parts) == 1:
+        seg = parts[0]
+        if (
+            seg in {".", "..", "artists", "release"}
+            or seg.startswith(".")
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}", seg)
+        ):
+            return None
+        target = (base_albums / seg).resolve()
+        if target.parent != base_albums:
+            return None
+        return seg, target
+    if len(parts) == 2 and parts[0].lower() == "release":
+        seg = parts[1]
+        if (
+            seg in {".", ".."}
+            or seg.startswith(".")
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}", seg)
+        ):
+            return None
+        rel_root = (base_albums / "release").resolve()
+        target = (rel_root / seg).resolve()
+        if target.parent != rel_root:
+            return None
+        return f"release/{seg}", target
+    return None
 
 
 def _find_ffmpeg() -> str | None:
@@ -85,14 +108,10 @@ def _export_song_to_album(
     truncated: dict[str, bool] | None = None,
     albums_dir: Path = ALBUMS_DIR,
 ) -> dict[str, str | None]:
-    album_id = (params.album_id or "").strip()
-    if not _is_safe_album_id(album_id):
+    resolved_alb = _resolve_target_album_dir(params.album_id or "", albums_dir=albums_dir)
+    if resolved_alb is None:
         return {"album_id": None, "track_stem": None, "album_track_id": None}
-
-    base_albums = albums_dir.resolve()
-    album_dir = (base_albums / album_id).resolve()
-    if album_dir.parent != base_albums:
-        return {"album_id": None, "track_stem": None, "album_track_id": None}
+    album_id, album_dir = resolved_alb
     album_dir.mkdir(parents=True, exist_ok=True)
 
     raw_stem = (params.track_stem or "").strip()
