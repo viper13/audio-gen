@@ -1298,7 +1298,10 @@
     return sanitizeFileName(`${num} - ${track.artist || "Artist"} - ${cleanTitle}`);
   }
 
-  function releaseDownloadUrl(track, ver) {
+  function releaseDownloadUrl(track, ver, preferFlac = false) {
+    if (preferFlac && track && track.flac_url) {
+      return `${track.flac_url}?download_name=${encodeURIComponent(releaseFileBase(track))}`;
+    }
     const v = ver || resolveTrackVersion(track);
     if (!v || !v.audio_url) return "#";
     return `${v.audio_url}?download_name=${encodeURIComponent(releaseFileBase(track))}`;
@@ -1552,7 +1555,7 @@
     if (!confirm(`Download ${playable.length} audio file(s) renamed for DistroKid? Your browser may ask to allow multiple downloads.`)) return;
     for (const t of playable) {
       const a = document.createElement("a");
-      a.href = releaseDownloadUrl(t);
+      a.href = releaseDownloadUrl(t, null, Boolean(t.flac_url));
       a.download = releaseFileBase(t);
       document.body.appendChild(a);
       a.click();
@@ -1886,11 +1889,23 @@
         copyText(track.distrokid_lyrics || "", `lyrics #${track.track_num}`)
       )
     );
+    if (track.flac_url) {
+      const flacDl = mkEl(
+        "a",
+        "btn-dk-chip dk-audio-dl",
+        `⬇ FLAC 24-bit/48kHz (${track.flac_size_mb} MB)`
+      );
+      flacDl.href = releaseDownloadUrl(track, activeVer, true);
+      flacDl.download = `${releaseFileBase(track)}.flac`;
+      flacDl.title = `Download lossless 24-bit / 48 kHz FLAC master (${releaseFileBase(track)}.flac)`;
+      flacDl.addEventListener("click", (ev) => ev.stopPropagation());
+      dk.appendChild(flacDl);
+    }
     if (hasAudio) {
-      const dl = mkEl("a", "btn-dk-chip dk-audio-dl", `⬇ ${releaseFileBase(track)}.${(activeVer.format || "mp3").toLowerCase()}`);
-      dl.href = releaseDownloadUrl(track, activeVer);
+      const dl = mkEl("a", "btn-dk-chip", `⬇ MP3`);
+      dl.href = releaseDownloadUrl(track, activeVer, false);
       dl.download = releaseFileBase(track);
-      dl.title = `Download ${activeVer.label} version renamed for upload`;
+      dl.title = `Download MP3 copy (${releaseFileBase(track)}.mp3)`;
       dl.addEventListener("click", (ev) => ev.stopPropagation());
       dk.appendChild(dl);
     }

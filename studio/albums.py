@@ -9,7 +9,7 @@ import re
 import shutil
 from typing import Any
 
-from .config import ALBUMS_DIR, PLATFORM_TAG
+from .config import ALBUMS_DIR, OUTPUTS_DIR, PLATFORM_TAG
 
 AUDIO_MIME_TYPES: dict[str, str] = {
     ".mp3": "audio/mpeg",
@@ -1150,12 +1150,13 @@ def resolve_artist_image_path(
     return img_path, IMAGE_MIME_TYPES[ext]
 
 
-def list_releases(albums_dir: Path = ALBUMS_DIR) -> list[dict[str, Any]]:
+def list_releases(albums_dir: Path = ALBUMS_DIR, outputs_dir: Path = OUTPUTS_DIR) -> list[dict[str, Any]]:
     release_root = albums_dir / "release"
     if not release_root.is_dir():
         return []
     artists_by_slug = list_artists(albums_dir)
     artists_by_name = {a["name"].lower(): a for a in artists_by_slug.values()}
+    flac_by_seed = _index_outputs_flac_masters(outputs_dir)
 
     releases: list[dict[str, Any]] = []
     for child in sorted(release_root.iterdir(), key=lambda p: p.name.lower()):
@@ -1179,10 +1180,84 @@ def list_releases(albums_dir: Path = ALBUMS_DIR) -> list[dict[str, Any]]:
                 parsed["secondary_genre"] = artist_prof.get("secondary_genre")
             if not parsed.get("styles"):
                 parsed["styles"] = artist_prof.get("styles") or []
+
+        flac_count = 0
+        for tr in parsed.get("tracks") or []:
+            flac_path = _match_flac_master_for_track(tr, flac_by_seed)
+            if flac_path is not None:
+                flac_count += 1
+                tr["has_flac_master"] = True
+                tr["flac_size_mb"] = round(flac_path.stat().st_size / (1024 * 1024), 1)
+                tr["flac_url"] = f"/api/releases/{parsed['id']}/tracks/{tr['track_id']}/flac"
+            else:
+                tr["has_flac_master"] = False
+                tr["flac_size_mb"] = None
+                tr["flac_url"] = None
+        parsed["flac_master_count"] = flac_count
         releases.append(parsed)
 
     releases.sort(key=lambda r: r.get("generated_ts", 0.0), reverse=True)
     return releases
+
+
+def _index_outputs_flac_masters(outputs_dir: Path = OUTPUTS_DIR) -> dict[int, list[tuple[float | None, Path]]]:
+    by_seed: dict[int, list[tuple[float | None, Path]]] = {}
+    if not outputs_dir.is_dir():
+        return by_seed
+    for d in outputs_dir.iterdir():
+        if not d.is_dir():
+            continue
+        flac = d / "audio.flac"
+        req_p = d / "request.json"
+        if not flac.is_file() or not req_p.is_file():
+            continue
+        try:
+            req = json.loads(req_p.read_text(encoding="utf-8"))
+            seed = req.get("seed")
+            if seed is None:
+                continue
+            dur: float | None = None
+            res_p = d / "result.json"
+            if res_p.is_file():
+                dur_raw = json.loads(res_p.read_text(encoding="utf-8")).get("audio_seconds")
+                if dur_raw is not None:
+                    dur = float(dur_raw)
+            by_seed.setdefault(int(seed), []).append((dur, flac))
+        except Exception:
+            continue
+    return by_seed
+
+
+def _match_flac_master_for_track(
+    track: dict[str, Any],
+    flac_by_seed: dict[int, list[tuple[float | None, Path]]],
+) -> Path | None:
+    vers = track.get("versions") or {}
+    primary = vers.get(track.get("active_version") or "") or next(iter(vers.values()), {})
+    seed = primary.get("seed") if primary.get("seed") is not None else track.get("seed")
+    if seed is None:
+        return None
+    cands = flac_by_seed.get(int(seed)) or []
+    if not cands:
+        return None
+    target_dur = float(primary.get("audio_seconds") or track.get("audio_seconds") or 0.0)
+    matching = [flac for dur, flac in cands if dur is None or abs(dur - target_dur) < 0.6]
+    if not matching:
+        return None
+    return max(matching, key=lambda p: p.stat().st_mtime)
+
+
+def resolve_release_track_flac_path(
+    release_id: str,
+    track_id: str,
+    albums_dir: Path = ALBUMS_DIR,
+    outputs_dir: Path = OUTPUTS_DIR,
+) -> Path | None:
+    detail = get_release_track_detail(release_id, track_id, albums_dir)
+    if detail is None:
+        return None
+    flac_by_seed = _index_outputs_flac_masters(outputs_dir)
+    return _match_flac_master_for_track(detail, flac_by_seed)
 
 
 def resolve_release_track_path(
