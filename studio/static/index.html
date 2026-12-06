@@ -430,7 +430,7 @@
             </div>
           </div>
 
-          <p class="hint">First analysis automatically downloads SheetSage2 &amp; MERT-v2-FullSong weights from Hugging Face into <code>models/hf-cache</code>.</p>
+          <p class="hint">Each analysis saves a self-contained record (<code>source</code> audio + all MIDI, ABC, <code>.lab</code> &amp; JSON outputs) inside the <code>analyses/</code> submodule. Weights cache in <code>models/hf-cache</code>.</p>
 
           <button id="analyzeBtn" type="submit" class="btn-primary" disabled>
             <span aria-hidden="true">🎛</span>
@@ -457,7 +457,7 @@
           </div>
           <div class="progress-block">
             <div class="progress-meta">
-              <span id="analysisJobMetrics" class="mono muted">Working on MLX...</span>
+              <span id="analysisJobMetrics" class="mono muted">Working...</span>
               <span id="analysisJobPct" class="mono">0%</span>
             </div>
             <div class="progress-track">
@@ -546,7 +546,10 @@
 
           <!-- Exports -->
           <div class="inspector-section">
-            <div class="field-label">Export MIDI &amp; Annotations</div>
+            <div class="label-row">
+              <span class="field-label">Record Source &amp; Analysis Outputs</span>
+              <span id="recordPathHint" class="hint mono"></span>
+            </div>
             <div id="exportButtons" class="badges-row"></div>
           </div>
 

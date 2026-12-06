@@ -28,6 +28,7 @@ for _src_dir in (VENDOR_YUE_SRC, ENGINE_SRC):
 
 MODELS_DIR = Path(os.environ.get("STUDIO_MODELS_DIR") or (ROOT_DIR / "models")).resolve()
 ALBUMS_DIR = Path(os.environ.get("STUDIO_ALBUMS_DIR") or (ROOT_DIR / "albums")).resolve()
+ANALYSES_DIR = Path(os.environ.get("STUDIO_ANALYSES_DIR") or (ROOT_DIR / "analyses")).resolve()
 OUTPUTS_DIR = Path(os.environ.get("STUDIO_OUTPUTS_DIR") or (ROOT_DIR / "outputs")).resolve()
 CACHE_DIR = Path(os.environ.get("STUDIO_CACHE_DIR") or (ROOT_DIR / ".cache")).resolve()
 HF_CACHE_DIR = Path(os.environ.get("HF_HOME") or (MODELS_DIR / "hf-cache")).resolve()

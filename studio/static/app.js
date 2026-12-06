@@ -2847,7 +2847,7 @@
 
     if (analyzing) {
       btn.disabled = true;
-      txt.textContent = "Analyzing Audio on MLX...";
+      txt.textContent = state.system && state.system.backend === "torch" ? "Analyzing Audio on CUDA..." : "Analyzing Audio on MLX...";
     } else if (generating) {
       btn.disabled = true;
       txt.textContent = "GPU Busy (Generating Song)...";
@@ -2886,7 +2886,8 @@
     const bits = [];
     if (job.windows) bits.push(`Window ${job.window}/${job.windows}`);
     if (job.tokens) bits.push(`${job.tokens} events`);
-    $("analysisJobMetrics").textContent = bits.join(" · ") || (isRunning ? "SheetSage2 + MERT-v2 MLX" : job.status);
+    const backendName = state.system && state.system.backend === "torch" ? "PyTorch CUDA" : "MLX";
+    $("analysisJobMetrics").textContent = bits.join(" · ") || (isRunning ? `SheetSage2 + MERT-v2 (${backendName})` : job.status);
 
     const errEl = $("analysisJobError");
     if (job.status === "failed" && job.error) {
@@ -3010,7 +3011,11 @@
       $("analysisResultView").classList.remove("hidden");
 
       $("resTitle").textContent = detail.title;
-      $("resSub").textContent = `${detail.source_filename || "Audio"} · analyzed in ${detail.elapsed_seconds}s (${detail.task})`;
+      const fileCountStr = detail.file_count ? ` · ${detail.file_count} files` : "";
+      $("resSub").textContent = `${detail.source_filename || "Audio"} · analyzed in ${detail.elapsed_seconds}s (${detail.task})${fileCountStr}`;
+      if ($("recordPathHint")) {
+        $("recordPathHint").textContent = detail.record_path ? `${detail.record_path}/` : `analyses/${detail.id}/`;
+      }
       $("resPlayBtn").classList.toggle("hidden", !detail.audio_url);
 
       $("kpiBpm").textContent = detail.bpm ? `${detail.bpm} BPM` : "—";
@@ -3067,20 +3072,68 @@
         cg.innerHTML = `<span class="muted">No chords extracted (use Full Analysis mode for chord recognition).</span>`;
       }
 
-      // Export links
+      // Export links (Full Record ZIP + Source Audio + All Outputs)
       const ex = $("exportButtons");
       ex.innerHTML = "";
+
+      if (detail.archive_url) {
+        const zipLink = document.createElement("a");
+        zipLink.className = "btn-primary btn-compact";
+        zipLink.href = detail.archive_url;
+        zipLink.download = `${detail.id}.zip`;
+        zipLink.textContent = "📦 Full Record (.zip) ↓";
+        zipLink.title = "Download complete self-contained record (source audio + all analysis outputs)";
+        ex.appendChild(zipLink);
+      }
+
+      if (detail.has_source_audio && detail.audio_url) {
+        const srcLink = document.createElement("a");
+        srcLink.className = "btn-secondary";
+        srcLink.href = detail.audio_url;
+        srcLink.download = detail.source_filename || detail.source_audio_file || `${detail.id}-source`;
+        srcLink.textContent = `Source (${detail.source_audio_file || "audio"}) ↓`;
+        ex.appendChild(srcLink);
+      }
+
+      const midiLabels = {
+        "transcription.mid": "Full MIDI (.mid)",
+        "melody.mid": "Melody (.mid)",
+        "melody_vocal.mid": "Vocal Melody (.mid)",
+        "melody_instrumental.mid": "Inst. Melody (.mid)",
+        "chords.mid": "Chords (.mid)",
+      };
+      const labLabels = {
+        "chord.lab": "Chords (.lab)",
+        "key.lab": "Key (.lab)",
+        "structure.lab": "Structure (.lab)",
+        "beat.lab": "Beats (.lab)",
+        "downbeat.lab": "Downbeats (.lab)",
+        "melody_full.lab": "Melody Notes (.lab)",
+        "melody_vocal.lab": "Vocal Notes (.lab)",
+        "melody_instrumental.lab": "Inst. Notes (.lab)",
+        "rhythm_events.lab": "Rhythm (.lab)",
+      };
+      const dataLabels = {
+        "README.md": "README (.md)",
+        "result.json": "Result (.json)",
+        "studio_meta.json": "Manifest (.json)",
+        "events.json": "Events (.json)",
+        "events.tsv": "Events (.tsv)",
+        "playback.json": "Playback (.json)",
+        "windows.json": "Windows (.json)",
+      };
+
       const files = [
         ...(detail.has_abc ? [["score.abc", "ABC Score (.abc)"]] : []),
-        ...(detail.midi_files || []).map((f) => [f, f]),
-        ["chord.lab", "Chords (.lab)"],
-        ["structure.lab", "Structure (.lab)"],
+        ...(detail.midi_files || []).map((f) => [f, midiLabels[f] || f]),
+        ...(detail.lab_files || ["chord.lab", "structure.lab"]).map((f) => [f, labLabels[f] || f]),
+        ...(detail.data_files || []).map((f) => [f, dataLabels[f] || f]),
       ];
       files.forEach(([fname, label]) => {
         const a = document.createElement("a");
         a.className = "btn-secondary";
-        a.href = `/api/analyses/${encodeURIComponent(detail.id)}/file/${encodeURIComponent(fname)}`;
-        a.download = `${detail.id}-${fname}`;
+        a.href = `/api/analyses/${encodeURIComponent(detail.id)}/file/${ fname.split("/").map(encodeURIComponent).join("/") }`;
+        a.download = `${detail.id}-${fname.replace(/\//g, "-")}`;
         a.textContent = `${label} ↓`;
         ex.appendChild(a);
       });

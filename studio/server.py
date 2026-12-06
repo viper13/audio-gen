@@ -12,9 +12,10 @@ from typing import Literal
 os.environ.setdefault("MLX_ENABLE_TF32", "0")
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 
 from .albums import (
     build_counterpart_generation_payload,
@@ -42,15 +43,17 @@ from .albums import (
 )
 from .analyzer import (
     ALLOWED_AUDIO_EXTS,
-    ANALYSES_DIR,
     AnalysisManager,
     check_analysis_dependencies,
+    create_analysis_archive,
     delete_analysis,
     get_analysis_detail,
     list_analyses,
+    resolve_analysis_artifact_path,
 )
 from .config import (
     ALBUMS_DIR,
+    ANALYSES_DIR,
     BACKEND,
     DEFAULT_MODEL_DIR,
     DEFAULT_STUDIO_PORT,
@@ -978,36 +981,45 @@ async def api_analysis_detail(analysis_id: str) -> dict:
 @app.get("/api/analyses/{analysis_id}/audio")
 async def api_analysis_audio(analysis_id: str) -> FileResponse:
     detail = get_analysis_detail(analysis_id, ANALYSES_DIR)
-    if detail is None or not detail.get("has_source_audio"):
+    if detail is None or not detail.get("has_source_audio") or not detail.get("source_audio_file"):
         raise HTTPException(status_code=404, detail="Source audio not found")
-    meta = json.loads((ANALYSES_DIR / analysis_id / "studio_meta.json").read_text(encoding="utf-8"))
-    audio_path = ANALYSES_DIR / analysis_id / meta["source_audio_file"]
-    return FileResponse(audio_path, filename=meta.get("original_filename") or audio_path.name)
+    audio_path = resolve_analysis_artifact_path(analysis_id, detail["source_audio_file"], ANALYSES_DIR)
+    if audio_path is None:
+        raise HTTPException(status_code=404, detail="Source audio not found")
+    return FileResponse(audio_path, filename=detail.get("source_filename") or audio_path.name)
 
 
-@app.get("/api/analyses/{analysis_id}/file/{filename}")
-async def api_analysis_file(analysis_id: str, filename: str):
-    allowed = {
-        "score.abc",
-        "transcription.mid",
-        "melody.mid",
-        "melody_vocal.mid",
-        "melody_instrumental.mid",
-        "chord.lab",
-        "key.lab",
-        "structure.lab",
-    }
-    if filename not in allowed:
-        raise HTTPException(status_code=400, detail="Invalid artifact filename")
-    detail = get_analysis_detail(analysis_id, ANALYSES_DIR)
-    if detail is None:
-        raise HTTPException(status_code=404, detail="Analysis not found")
-    path = ANALYSES_DIR / analysis_id / filename
-    if not path.is_file():
+@app.get("/api/analyses/{analysis_id}/archive")
+async def api_analysis_archive(analysis_id: str) -> FileResponse:
+    archived = create_analysis_archive(analysis_id, ANALYSES_DIR, TMP_DIR)
+    if archived is None:
+        raise HTTPException(status_code=404, detail="Analysis record not found")
+    zip_path, download_name = archived
+    return FileResponse(
+        zip_path,
+        media_type="application/zip",
+        filename=download_name,
+        background=BackgroundTask(lambda p=zip_path: p.unlink(missing_ok=True)),
+    )
+
+
+@app.get("/api/analyses/{analysis_id}/file/{filename:path}")
+async def api_analysis_file(analysis_id: str, filename: str) -> FileResponse:
+    path = resolve_analysis_artifact_path(analysis_id, filename, ANALYSES_DIR)
+    if path is None:
         raise HTTPException(status_code=404, detail="Artifact not available for this analysis")
-    if filename.endswith(".mid"):
-        return FileResponse(path, media_type="audio/midi", filename=f"{analysis_id}-{filename}")
-    return PlainTextResponse(path.read_text(encoding="utf-8"), media_type="text/plain; charset=utf-8")
+    safe_flat = filename.replace("/", "-")
+    dl_name = f"{analysis_id}-{safe_flat}"
+    suffix = path.suffix.lower()
+    if suffix == ".mid":
+        return FileResponse(path, media_type="audio/midi", filename=dl_name)
+    if suffix == ".json":
+        return FileResponse(path, media_type="application/json; charset=utf-8", filename=dl_name)
+    if suffix == ".md":
+        return FileResponse(path, media_type="text/markdown; charset=utf-8", filename=dl_name)
+    if suffix in {".abc", ".lab", ".tsv", ".txt"}:
+        return FileResponse(path, media_type="text/plain; charset=utf-8", filename=dl_name)
+    return FileResponse(path, filename=dl_name)
 
 
 @app.delete("/api/analyses/{analysis_id}")

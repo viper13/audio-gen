@@ -4,3 +4,6 @@
 [submodule "albums"]
 	path = albums
 	url = git@github.com:viper13/music-albums.git
+[submodule "analyses"]
+	path = analyses
+	url = git@github.com:viper13/music-analized.git

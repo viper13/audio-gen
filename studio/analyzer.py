@@ -1,30 +1,109 @@
-"""Native MLX SheetSage2 + MERT-v2-FullSong audio analyzer & library manager."""
+"""SheetSage2 + MERT-v2-FullSong audio analyzer & self-contained record manager."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import gc
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import tempfile
 import threading
 import time
 from typing import Any, Callable
+import unicodedata
 import uuid
+import zipfile
 
 os.environ.setdefault("MLX_ENABLE_TF32", "0")
 
-from .config import BACKEND, HF_CACHE_DIR, MODELS_DIR, ROOT_DIR, compute_safe_memory_budget_gib
+from .config import (
+    ANALYSES_DIR,
+    BACKEND,
+    HF_CACHE_DIR,
+    PLATFORM_TAG,
+    TMP_DIR,
+    compute_safe_memory_budget_gib,
+)
 
-ANALYSES_DIR = ROOT_DIR / "analyses"
 ALLOWED_AUDIO_EXTS = {".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".aiff", ".webm"}
+_COMPRESSED_AUDIO_EXTS = {".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".webm"}
+
+_CYRILLIC_MAP: dict[str, str] = {
+    "а": "a", "б": "b", "в": "v", "г": "h", "ґ": "g", "д": "d", "е": "e",
+    "є": "ye", "ё": "yo", "ж": "zh", "з": "z", "и": "y", "і": "i", "ї": "yi",
+    "й": "y", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o", "п": "p",
+    "р": "r", "с": "s", "т": "t", "у": "u", "ф": "f", "х": "kh", "ц": "ts",
+    "ч": "ch", "ш": "sh", "щ": "shch", "ь": "", "ъ": "", "ы": "y", "э": "e",
+    "ю": "yu", "я": "ya", "ł": "l",
+}
+
+MIDI_FILENAMES = (
+    "transcription.mid",
+    "melody.mid",
+    "melody_vocal.mid",
+    "melody_instrumental.mid",
+    "chords.mid",
+)
+
+LAB_FILENAMES = (
+    "chord.lab",
+    "key.lab",
+    "structure.lab",
+    "beat.lab",
+    "downbeat.lab",
+    "rhythm_events.lab",
+    "melody_full.lab",
+    "melody_vocal.lab",
+    "melody_instrumental.lab",
+)
+
+DATA_FILENAMES = (
+    "README.md",
+    "studio_meta.json",
+    "result.json",
+    "events.json",
+    "events.tsv",
+    "playback.json",
+    "windows.json",
+)
 
 
 def _slugify(text: str, fallback: str = "audio") -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9]+", "-", text.strip()).strip("-").lower()
-    return (cleaned[:40] or fallback).strip("-") or fallback
+    lowered = text.strip().lower()
+    translit_chars = [_CYRILLIC_MAP.get(ch, ch) for ch in lowered]
+    normalized = unicodedata.normalize("NFKD", "".join(translit_chars))
+    ascii_text = normalized.encode("ascii", "ignore").decode("ascii")
+    cleaned = re.sub(r"[^A-Za-z0-9]+", "-", ascii_text).strip("-").lower()
+    return (cleaned[:48] or fallback).strip("-") or fallback
+
+
+def _sha256_path(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _format_bytes(num_bytes: int) -> str:
+    if num_bytes < 1024:
+        return f"{num_bytes} B"
+    if num_bytes < 1024 * 1024:
+        return f"{num_bytes / 1024:.1f} KB"
+    return f"{num_bytes / (1024 * 1024):.2f} MB"
+
+
+def _format_mmss(seconds: float) -> str:
+    total = max(0, int(round(seconds)))
+    mins, secs = divmod(total, 60)
+    return f"{mins}:{secs:02d}"
 
 
 def _parse_lab_intervals(path: Path) -> list[dict]:
@@ -110,6 +189,342 @@ def check_analysis_dependencies() -> dict:
     }
 
 
+def _discover_source_audio_file(analysis_dir: Path, meta: dict[str, Any]) -> str | None:
+    configured = meta.get("source_audio_file")
+    if isinstance(configured, str) and configured and "/" not in configured and "\\" not in configured:
+        candidate = analysis_dir / configured
+        if candidate.is_file():
+            return configured
+
+    for child in sorted(analysis_dir.iterdir(), key=lambda p: p.name.lower()):
+        if not child.is_file() or child.name.startswith("."):
+            continue
+        if child.stem.lower() == "source" and child.suffix.lower() in (ALLOWED_AUDIO_EXTS | {".audio"}):
+            return child.name
+
+    for child in sorted(analysis_dir.iterdir(), key=lambda p: p.name.lower()):
+        if child.is_file() and not child.name.startswith(".") and child.suffix.lower() in ALLOWED_AUDIO_EXTS:
+            return child.name
+    return None
+
+
+def _classify_record_file(rel_posix: str, source_audio_file: str | None) -> tuple[str, str]:
+    if source_audio_file and rel_posix == source_audio_file:
+        return "source", "source"
+    suffix = Path(rel_posix).suffix.lower()
+    if suffix == ".abc" or (rel_posix.startswith("notation/") and suffix == ".txt"):
+        return "output", "notation"
+    if suffix == ".mid":
+        return "output", "midi"
+    if suffix in {".lab", ".tsv"}:
+        return "output", "annotation"
+    if rel_posix in {"README.md", "studio_meta.json", "result.json"}:
+        return "output", "metadata"
+    return "output", "data"
+
+
+def _file_sort_key(item: dict[str, Any]) -> tuple[int, str]:
+    path = item["path"]
+    if item["role"] == "source":
+        return (0, path)
+    priority = {
+        "README.md": 1,
+        "studio_meta.json": 2,
+        "result.json": 3,
+        "score.abc": 4,
+    }
+    if path in priority:
+        return (priority[path], path)
+    cat_order = {
+        "midi": 10,
+        "annotation": 20,
+        "data": 30,
+        "notation": 40,
+        "metadata": 50,
+    }
+    return (cat_order.get(item["category"], 60), path)
+
+
+def _collect_record_files(analysis_dir: Path, source_audio_file: str | None) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for path in analysis_dir.rglob("*"):
+        if not path.is_file():
+            continue
+        rel_parts = path.relative_to(analysis_dir).parts
+        if any(part.startswith(".") for part in rel_parts):
+            continue
+        rel_posix = "/".join(rel_parts)
+        role, category = _classify_record_file(rel_posix, source_audio_file)
+        items.append(
+            {
+                "path": rel_posix,
+                "role": role,
+                "category": category,
+                "size_bytes": path.stat().st_size,
+            }
+        )
+    items.sort(key=_file_sort_key)
+    return items
+
+
+def _dedupe_chord_sequence(chords: list[dict]) -> list[str]:
+    chord_seq: list[str] = []
+    for c in chords:
+        lbl = c["label"]
+        if lbl in {"N", "X"}:
+            continue
+        if not chord_seq or chord_seq[-1] != lbl:
+            chord_seq.append(lbl)
+    return chord_seq
+
+
+def _render_record_readme(
+    *,
+    analysis_id: str,
+    title: str,
+    original_filename: str,
+    source_audio_file: str,
+    source_size_bytes: int,
+    source_sha256: str,
+    created_at: str,
+    platform_tag: str,
+    backend: str,
+    task: str,
+    max_seconds: float | None,
+    res: dict[str, Any],
+    bpm: float | int | None,
+    meter: str | None,
+    primary_key: str | None,
+    structures: list[dict],
+    chords: list[dict],
+    chord_seq: list[str],
+    abc_text: str | None,
+    files_preview: list[dict[str, Any]],
+) -> str:
+    duration_sec = float(res.get("duration_seconds", 0.0) or 0.0)
+    elapsed_sec = float(res.get("elapsed_seconds", 0.0) or 0.0)
+    melody_notes = int(res.get("melody_notes", 0) or 0)
+    vocal_notes = int(res.get("vocal_notes", 0) or 0)
+    inst_notes = int(res.get("instrumental_notes", 0) or 0)
+    abc_measures = int(res.get("abc_measures", 0) or 0)
+    status = str(res.get("status", "complete"))
+    scope_str = f"First {max_seconds:g}s" if max_seconds else "Complete Song"
+
+    lines: list[str] = [
+        f"# {title}",
+        "",
+        f"Self-contained SheetSage2 + MERT-v2-FullSong analysis record (`{analysis_id}`).",
+        "",
+        "## Summary",
+        "",
+        "| Field | Value |",
+        "| :--- | :--- |",
+        f"| **Record ID** | `{analysis_id}` |",
+        f"| **Original Source Filename** | `{original_filename}` |",
+        f"| **Stored Source Audio** | `{source_audio_file}` ({_format_bytes(source_size_bytes)}) |",
+        f"| **Source SHA-256** | `{source_sha256}` |",
+        f"| **Analyzed At (UTC)** | `{created_at}` |",
+        f"| **Platform / Backend** | `{platform_tag}` (`{backend}`) |",
+        f"| **Extraction Task** | `{task}` ({scope_str}) |",
+        f"| **Status** | `{status}` (processed in `{elapsed_sec:.1f}s`) |",
+        f"| **Analyzed Duration** | `{_format_mmss(duration_sec)}` (`{duration_sec:.2f}s`) |",
+        f"| **Detected Tempo** | `{f'{bpm} BPM' if bpm else '—'}` |",
+        f"| **Primary Key** | `{primary_key or '—'}` |",
+        f"| **Time Signature** | `{meter or '—'}` |",
+        f"| **Chord Intervals** | `{len(chords)}` |",
+        f"| **Melody Notes** | `{melody_notes}` (`{vocal_notes}` vocal, `{inst_notes}` instrumental) |",
+        f"| **ABC Measures** | `{abc_measures}` |",
+        "",
+    ]
+
+    if structures:
+        lines.extend(
+            [
+                "## Song Structure",
+                "",
+                "| Start | End | Section |",
+                "| :--- | :--- | :--- |",
+            ]
+        )
+        for seg in structures:
+            lines.append(
+                f"| `{_format_mmss(seg['start'])}` (`{seg['start']:.2f}s`) "
+                f"| `{_format_mmss(seg['end'])}` (`{seg['end']:.2f}s`) "
+                f"| **{seg['label']}** |"
+            )
+        lines.append("")
+
+    if chord_seq:
+        preview = " → ".join(f"`{c}`" for c in chord_seq[:32])
+        suffix = f" *(+{len(chord_seq) - 32} more)*" if len(chord_seq) > 32 else ""
+        lines.extend(
+            [
+                "## Chord Progression Preview",
+                "",
+                f"{preview}{suffix}",
+                "",
+            ]
+        )
+
+    lines.extend(
+        [
+            "## Record Contents (Source + All Outputs)",
+            "",
+            "| File | Role | Category | Size |",
+            "| :--- | :--- | :--- | :--- |",
+        ]
+    )
+    for item in files_preview:
+        size_label = _format_bytes(item["size_bytes"]) if item["size_bytes"] >= 0 else "generated"
+        lines.append(f"| `{item['path']}` | `{item['role']}` | `{item['category']}` | {size_label} |")
+    lines.append("")
+
+    if abc_text and abc_text.strip():
+        lines.extend(
+            [
+                "## Extracted ABC Notation Score (`score.abc`)",
+                "",
+                "```abc",
+                abc_text.rstrip(),
+                "```",
+                "",
+            ]
+        )
+
+    return "\n".join(lines)
+
+
+def finalize_analysis_record(
+    dest: Path,
+    *,
+    source_path: Path,
+    original_filename: str,
+    title: str,
+    task: str,
+    max_seconds: float | None = None,
+    created_at: str | None = None,
+) -> dict[str, Any]:
+    """Ensure ``dest`` holds the source audio plus all outputs, README.md, and studio_meta.json."""
+    res_path = dest / "result.json"
+    if not res_path.is_file():
+        raise FileNotFoundError(f"Missing transcription result.json in {dest}")
+
+    res = json.loads(res_path.read_text(encoding="utf-8"))
+
+    raw_ext = Path(original_filename).suffix.lower() or source_path.suffix.lower()
+    ext = raw_ext if raw_ext in ALLOWED_AUDIO_EXTS else (raw_ext or ".audio")
+    saved_audio_name = f"source{ext}"
+    saved_audio_path = dest / saved_audio_name
+    if source_path.resolve() != saved_audio_path.resolve():
+        shutil.copy2(source_path, saved_audio_path)
+
+    source_size_bytes = saved_audio_path.stat().st_size
+    source_sha256 = res.get("source_audio_sha256") or _sha256_path(saved_audio_path)
+    created_iso = created_at or datetime.now(timezone.utc).isoformat()
+
+    abc_path = dest / "score.abc"
+    abc_text = abc_path.read_text(encoding="utf-8") if abc_path.is_file() else None
+    abc_hdr = _extract_abc_header_info(abc_text)
+    beats = _parse_beats_summary(dest / "beat.lab")
+    chords = _parse_lab_intervals(dest / "chord.lab")
+    keys = _parse_lab_intervals(dest / "key.lab")
+    structures = _parse_lab_intervals(dest / "structure.lab")
+    chord_seq = _dedupe_chord_sequence(chords)
+
+    primary_key = abc_hdr["key"] or (keys[0]["label"] if keys else None)
+    bpm = abc_hdr["bpm"] or beats["bpm"]
+    meter = abc_hdr["meter"] or beats["meter"]
+
+    # Collect existing outputs first so README lists every artifact in this record.
+    existing_files = _collect_record_files(dest, saved_audio_name)
+    existing_paths = {f["path"] for f in existing_files}
+    preview_files = list(existing_files)
+    for extra_meta in ("README.md", "studio_meta.json"):
+        if extra_meta not in existing_paths:
+            preview_files.append(
+                {
+                    "path": extra_meta,
+                    "role": "output",
+                    "category": "metadata",
+                    "size_bytes": -1,
+                }
+            )
+    preview_files.sort(key=_file_sort_key)
+
+    readme_md = _render_record_readme(
+        analysis_id=dest.name,
+        title=title,
+        original_filename=original_filename,
+        source_audio_file=saved_audio_name,
+        source_size_bytes=source_size_bytes,
+        source_sha256=source_sha256,
+        created_at=created_iso,
+        platform_tag=PLATFORM_TAG,
+        backend=BACKEND,
+        task=task,
+        max_seconds=max_seconds,
+        res=res,
+        bpm=bpm,
+        meter=meter,
+        primary_key=primary_key,
+        structures=structures,
+        chords=chords,
+        chord_seq=chord_seq,
+        abc_text=abc_text,
+        files_preview=preview_files,
+    )
+    (dest / "README.md").write_text(readme_md, encoding="utf-8")
+
+    # Collect final sizes including README.md before writing studio_meta.json.
+    pre_meta_files = _collect_record_files(dest, saved_audio_name)
+    output_files = [item["path"] for item in pre_meta_files if item["role"] == "output"]
+    if "studio_meta.json" not in output_files:
+        output_files.insert(1 if "README.md" in output_files else 0, "studio_meta.json")
+
+    meta = {
+        "record_version": 1,
+        "analysis_id": dest.name,
+        "title": title,
+        "original_filename": original_filename,
+        "source_audio_file": saved_audio_name,
+        "source_size_bytes": source_size_bytes,
+        "source_sha256": source_sha256,
+        "task": task,
+        "max_seconds": max_seconds,
+        "platform_tag": PLATFORM_TAG,
+        "backend": BACKEND,
+        "created_at": created_iso,
+        "summary": {
+            "status": res.get("status", "complete"),
+            "duration_seconds": round(float(res.get("duration_seconds", 0.0) or 0.0), 2),
+            "bpm": bpm,
+            "meter": meter,
+            "key": primary_key,
+            "chord_count": len(chords),
+            "melody_notes": res.get("melody_notes", 0),
+            "vocal_notes": res.get("vocal_notes", 0),
+            "instrumental_notes": res.get("instrumental_notes", 0),
+            "abc_measures": res.get("abc_measures", 0),
+        },
+        "output_files": output_files,
+    }
+    (dest / "studio_meta.json").write_text(
+        json.dumps(meta, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    return meta
+
+
+def _validate_analysis_dir(analysis_id: str, analyses_dir: Path = ANALYSES_DIR) -> Path | None:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,179}", analysis_id) or analysis_id in {".", ".."}:
+        return None
+    base = analyses_dir.resolve()
+    target = (base / analysis_id).resolve()
+    if target.parent != base or not target.is_dir():
+        return None
+    return target
+
+
 def _read_analysis_entry(analysis_dir: Path, include_full: bool = False) -> dict | None:
     res_path = analysis_dir / "result.json"
     if not res_path.is_file():
@@ -138,33 +553,30 @@ def _read_analysis_entry(analysis_dir: Path, include_full: bool = False) -> dict
     primary_key = abc_hdr["key"] or (keys[0]["label"] if keys else None)
     bpm = abc_hdr["bpm"] or beats["bpm"]
     meter = abc_hdr["meter"] or beats["meter"]
-
-    # Deduplicate consecutive chords for quick progression preview
-    chord_seq: list[str] = []
-    for c in chords:
-        lbl = c["label"]
-        if lbl in {"N", "X"}:
-            continue
-        if not chord_seq or chord_seq[-1] != lbl:
-            chord_seq.append(lbl)
+    chord_seq = _dedupe_chord_sequence(chords)
 
     created_at = meta.get("created_at") or datetime.fromtimestamp(
         res_path.stat().st_mtime, tz=timezone.utc
     ).isoformat()
 
-    midi_files = [
-        name
-        for name in ("transcription.mid", "melody.mid", "melody_vocal.mid", "melody_instrumental.mid")
-        if (analysis_dir / name).is_file()
-    ]
-    source_audio = meta.get("source_audio_file")
+    midi_files = [name for name in MIDI_FILENAMES if (analysis_dir / name).is_file()]
+    lab_files = [name for name in LAB_FILENAMES if (analysis_dir / name).is_file()]
+    data_files = [name for name in DATA_FILENAMES if (analysis_dir / name).is_file()]
+
+    source_audio = _discover_source_audio_file(analysis_dir, meta)
     has_source_audio = bool(source_audio and (analysis_dir / source_audio).is_file())
+    source_size_bytes = (analysis_dir / source_audio).stat().st_size if has_source_audio and source_audio else 0
 
     entry = {
         "id": analysis_dir.name,
+        "record_path": f"analyses/{analysis_dir.name}",
         "title": meta.get("title") or analysis_dir.name,
         "source_filename": meta.get("original_filename") or source_audio or "",
+        "source_audio_file": source_audio,
+        "source_size_bytes": source_size_bytes,
         "task": res.get("task", "full"),
+        "backend": res.get("backend") or meta.get("backend") or BACKEND,
+        "platform_tag": meta.get("platform_tag") or PLATFORM_TAG,
         "status": res.get("status", "complete"),
         "duration_seconds": round(float(res.get("duration_seconds", 0.0)), 2),
         "elapsed_seconds": round(float(res.get("elapsed_seconds", 0.0)), 1),
@@ -181,14 +593,22 @@ def _read_analysis_entry(analysis_dir: Path, include_full: bool = False) -> dict
         "abc_measures": res.get("abc_measures", 0),
         "has_abc": bool(abc_text),
         "midi_files": midi_files,
+        "lab_files": lab_files,
+        "data_files": data_files,
         "has_source_audio": has_source_audio,
         "audio_url": f"/api/analyses/{analysis_dir.name}/audio" if has_source_audio else None,
+        "archive_url": f"/api/analyses/{analysis_dir.name}/archive",
         "created_at": created_at,
     }
     if include_full:
+        all_files = _collect_record_files(analysis_dir, source_audio)
         entry["abc"] = abc_text
         entry["chords"] = chords
         entry["warnings"] = res.get("warnings") or []
+        entry["diagnostics"] = res.get("diagnostics") or []
+        entry["abc_error"] = res.get("abc_error")
+        entry["files"] = all_files
+        entry["file_count"] = len(all_files)
     return entry
 
 
@@ -206,19 +626,69 @@ def list_analyses(analyses_dir: Path = ANALYSES_DIR) -> list[dict]:
 
 
 def get_analysis_detail(analysis_id: str, analyses_dir: Path = ANALYSES_DIR) -> dict | None:
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,179}", analysis_id) or analysis_id in {".", ".."}:
-        return None
-    target = (analyses_dir / analysis_id).resolve()
-    if target.parent != analyses_dir.resolve() or not target.is_dir():
+    target = _validate_analysis_dir(analysis_id, analyses_dir)
+    if target is None:
         return None
     return _read_analysis_entry(target, include_full=True)
 
 
+def resolve_analysis_artifact_path(
+    analysis_id: str,
+    rel_path: str,
+    analyses_dir: Path = ANALYSES_DIR,
+) -> Path | None:
+    """Safely resolve any non-hidden file inside ``analyses/<analysis_id>/``."""
+    record_dir = _validate_analysis_dir(analysis_id, analyses_dir)
+    if record_dir is None or not rel_path or "\\" in rel_path:
+        return None
+    clean_parts = [p for p in rel_path.split("/") if p]
+    if not clean_parts or any(p in {".", ".."} or p.startswith(".") for p in clean_parts):
+        return None
+    candidate = (record_dir / Path(*clean_parts)).resolve()
+    try:
+        candidate.relative_to(record_dir)
+    except ValueError:
+        return None
+    if not candidate.is_file():
+        return None
+    return candidate
+
+
+def create_analysis_archive(
+    analysis_id: str,
+    analyses_dir: Path = ANALYSES_DIR,
+    tmp_dir: Path = TMP_DIR,
+) -> tuple[Path, str] | None:
+    """Package an entire analysis record (source audio + all outputs) into a temporary .zip."""
+    record_dir = _validate_analysis_dir(analysis_id, analyses_dir)
+    if record_dir is None or not (record_dir / "result.json").is_file():
+        return None
+
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f"{analysis_id}-", suffix=".zip", dir=str(tmp_dir))
+    os.close(fd)
+    zip_path = Path(tmp_name)
+    try:
+        files = _collect_record_files(record_dir, None)
+        with zipfile.ZipFile(zip_path, mode="w") as zf:
+            for item in files:
+                src = record_dir / Path(*item["path"].split("/"))
+                arcname = f"{analysis_id}/{item['path']}"
+                compression = (
+                    zipfile.ZIP_STORED
+                    if src.suffix.lower() in _COMPRESSED_AUDIO_EXTS
+                    else zipfile.ZIP_DEFLATED
+                )
+                zf.write(src, arcname=arcname, compress_type=compression)
+        return zip_path, f"{analysis_id}.zip"
+    except Exception:
+        zip_path.unlink(missing_ok=True)
+        raise
+
+
 def delete_analysis(analysis_id: str, analyses_dir: Path = ANALYSES_DIR) -> bool:
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,179}", analysis_id) or analysis_id in {".", ".."}:
-        return False
-    target = (analyses_dir / analysis_id).resolve()
-    if target.parent != analyses_dir.resolve() or not target.is_dir():
+    target = _validate_analysis_dir(analysis_id, analyses_dir)
+    if target is None:
         return False
     shutil.rmtree(target)
     return True
@@ -263,7 +733,7 @@ class AnalysisJobState:
 
 
 class AnalysisManager:
-    """Runs SheetSage2 + MERT2 MLX audio analysis serially with cancellation & progress events."""
+    """Runs SheetSage2 + MERT2 audio analysis serially, saving source + all outputs per record."""
 
     def __init__(
         self,
@@ -432,22 +902,13 @@ class AnalysisManager:
                     )
                     guard.check()
 
-            # Preserve the uploaded source audio inside the analysis directory for playback
-            ext = Path(original_filename).suffix.lower() or ".audio"
-            saved_audio_name = f"source{ext}"
-            shutil.copy2(temp_source, dest / saved_audio_name)
-
-            meta = {
-                "title": title,
-                "original_filename": original_filename,
-                "source_audio_file": saved_audio_name,
-                "task": task,
-                "max_seconds": max_seconds,
-                "created_at": datetime.now(timezone.utc).isoformat(),
-            }
-            (dest / "studio_meta.json").write_text(
-                json.dumps(meta, indent=2, ensure_ascii=False) + "\n",
-                encoding="utf-8",
+            finalize_analysis_record(
+                dest,
+                source_path=temp_source,
+                original_filename=original_filename,
+                title=title,
+                task=task,
+                max_seconds=max_seconds,
             )
 
             detail = get_analysis_detail(analysis_id, self.analyses_dir)
@@ -494,6 +955,7 @@ class AnalysisManager:
             if BACKEND == "torch":
                 try:
                     import torch
+
                     if torch.cuda.is_available():
                         torch.cuda.empty_cache()
                 except Exception:
@@ -501,6 +963,7 @@ class AnalysisManager:
             else:
                 try:
                     import mlx.core as mx
+
                     mx.clear_cache()
                 except Exception:
                     pass

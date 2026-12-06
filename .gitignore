@@ -2,9 +2,8 @@
 models/
 .cache/
 
-# Generated songs & audio analysis artifacts
+# Generated songs & runtime logs
 outputs/
-analyses/
 investigation-sources/
 logs/
 
