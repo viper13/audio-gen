@@ -1502,9 +1502,10 @@
     lines.push("-".repeat(64));
     tracks.forEach((t) => {
       const ver = resolveTrackVersion(t);
-      const ext = ((ver && ver.format) || "mp3").toLowerCase();
+      const ext = t.flac_url ? "flac" : ((ver && ver.format) || "mp3").toLowerCase();
+      const storeT = t.distrokid_main_title || t.distrokid_title || t.title;
       lines.push(
-        `${String(t.track_num).padStart(2, "0")}. ${t.distrokid_title || t.title}  [${fmtTime(trackSeconds(t))}]  ${t.language || ""}  · ${
+        `${String(t.track_num).padStart(2, "0")}. ${storeT}  [${fmtTime(trackSeconds(t))}]  ${t.language || ""}  · ${
           t.review_state_label || ""
         }`
       );
@@ -1514,8 +1515,9 @@
     lines.push("LYRICS (plain, DistroKid format)");
     lines.push("=".repeat(64));
     tracks.forEach((t) => {
+      const storeT = t.distrokid_main_title || t.distrokid_title || t.title;
       lines.push("");
-      lines.push(`--- ${String(t.track_num).padStart(2, "0")}. ${t.distrokid_title || t.title} ---`);
+      lines.push(`--- ${String(t.track_num).padStart(2, "0")}. ${storeT} ---`);
       lines.push(t.distrokid_lyrics || "(instrumental / no lyrics)");
     });
     lines.push("");
@@ -1524,12 +1526,13 @@
 
   function buildTracklistCsv(release) {
     const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const header = ["track_num", "title", "duration", "seconds", "language", "genre", "bpm", "key", "mark", "explicit", "audio_file", "platforms", "source_set"];
+    const header = ["track_num", "store_title", "full_title", "duration", "seconds", "language", "genre", "bpm", "key", "mark", "explicit", "audio_file", "platforms", "source_set"];
     const rows = (release.tracks || []).map((t) => {
       const ver = resolveTrackVersion(t);
-      const ext = ((ver && ver.format) || "mp3").toLowerCase();
+      const ext = t.flac_url ? "flac" : ((ver && ver.format) || "mp3").toLowerCase();
       return [
         t.track_num,
+        t.distrokid_main_title || t.distrokid_title || t.title,
         t.distrokid_title || t.title,
         fmtTime(trackSeconds(t)),
         Math.round(trackSeconds(t)),
@@ -1737,21 +1740,25 @@
     );
     body.appendChild(inputsGrid);
 
+    const titleLang =
+      release.title_language || (/[\u0400-\u04ff]/.test(release.title || "") ? "Ukrainian" : "English");
+    const subGenre = release.electronic_subgenre || "Indie Dance / Nu Disco";
+
     // Album fields
     const grid = mkEl("div", "dk-fields-grid");
     grid.append(
-      renderDkField("Artist / Band Name", release.artist, "Use exactly the same spelling on every release"),
+      renderDkField("Artist / Band Name", release.artist, "Use exactly the same spelling on both releases"),
       renderDkField("Album Title", release.title),
       renderDkField("Release Type", `Album · ${release.track_count} songs`),
       renderDkField("Total Length", fmtLongDuration(releaseTotalSeconds(release))),
       renderDkField("Primary Genre", release.primary_genre || artist.primary_genre || "Electronic"),
+      renderDkField("Electronic Subgenre", subGenre, "DistroKid Electronic subgenre dropdown"),
       renderDkField("Secondary Genre", release.secondary_genre || artist.secondary_genre || "Pop"),
-      renderDkField("Album Title Language", "English"),
+      renderDkField("Album Title Language", titleLang, "Select this in DistroKid's Language dropdown"),
       renderDkField("Lyrics Languages", release.languages),
-      renderDkField("Explicit Lyrics", "No (Clean)", "Default — double-check each song before submitting"),
-      renderDkField("Cover Songs", "No — all originals"),
-      renderDkField("Instrumental", "No — all tracks have vocals"),
-      renderDkField("Styles / Tags", (release.styles || []).join(", "))
+      renderDkField("Explicit Lyrics", "No (Clean)", "All tracks are clean"),
+      renderDkField("AI-Generated Audio/Lyrics", "Yes (YuE2 · Apache-2.0)", "Check Audio/Music (and Lyrics where applicable)"),
+      renderDkField("FLAC Folder on Disk", `albums/release/${release.id}/flac`, "24-bit / 48 kHz stereo lossless masters")
     );
     body.appendChild(grid);
 

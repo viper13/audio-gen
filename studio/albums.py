@@ -143,7 +143,7 @@ def _format_distrokid_lyrics(raw_lyrics: str | None) -> str:
     return joined
 
 
-def _split_distrokid_titles(display_title: str) -> tuple[str, str]:
+def _split_distrokid_titles(display_title: str, *, prefer_ukrainian: bool = False) -> tuple[str, str]:
     """Return (full_title, store_clean_title) stripped of leading track number and '/' translation slashes."""
     cleaned = re.sub(r"^\d+\s*[—–\-:]+\s*", "", (display_title or "").strip()).strip()
     m_parens = re.match(r"^(.+?)\s*\(([^)]+)\)\s*$", cleaned)
@@ -151,6 +151,18 @@ def _split_distrokid_titles(display_title: str) -> tuple[str, str]:
         return cleaned, cleaned
     main_part = m_parens.group(1).strip()
     sub_raw = m_parens.group(2).strip()
+
+    if prefer_ukrainian:
+        parts = [p.strip() for p in sub_raw.split("/")]
+        for part in parts:
+            if re.search(r"[\u0400-\u04ff]", part):
+                # Strip mixed non-Cyrillic prefix like 'Luna & Луна' -> 'Луна' if needed, or keep clean Cyrillic phrase
+                if "&" in part and not re.match(r"^[\u0400-\u04ff]", part):
+                    cyr_pieces = [x.strip() for x in re.split(r"[&/]", part) if re.search(r"[\u0400-\u04ff]", x)]
+                    if cyr_pieces:
+                        return cleaned, cyr_pieces[0]
+                return cleaned, part
+
     if "/" in sub_raw:
         left, right = [p.strip() for p in sub_raw.split("/", 1)]
         if re.search(r"[\u3040-\u9fff]", right):
@@ -832,7 +844,11 @@ def _scan_album_dir(
             )
         )
 
-        dk_full_title, dk_main_title = _split_distrokid_titles(display_title)
+        prefer_ua_titles = (
+            str(release_meta.get("title_language") or "").strip().lower() == "ukrainian"
+            or bool(re.search(r"[\u0400-\u04ff]", album_title))
+        )
+        dk_full_title, dk_main_title = _split_distrokid_titles(display_title, prefer_ukrainian=prefer_ua_titles)
         dk_plain_lyrics = _format_distrokid_lyrics(meta.get("lyrics"))
 
         entry: dict[str, Any] = {
@@ -1014,12 +1030,15 @@ def _scan_album_dir(
 
     return {
         "id": album_id,
+        "sort_order": release_meta.get("sort_order"),
         "collection": api_collection,
         "target_album_id": target_album_id,
         "title": album_title,
+        "title_language": str(release_meta.get("title_language") or "").strip() or None,
         "artist": album_artist or "YuE2 Studio",
         "artist_slug": str(release_meta.get("artist_slug") or "").strip() or None,
         "primary_genre": str(release_meta.get("primary_genre") or "").strip() or None,
+        "electronic_subgenre": str(release_meta.get("electronic_subgenre") or "").strip() or None,
         "secondary_genre": str(release_meta.get("secondary_genre") or "").strip() or None,
         "styles": list(release_meta.get("styles") or []),
         "languages": album_languages,
@@ -1182,9 +1201,21 @@ def list_releases(albums_dir: Path = ALBUMS_DIR, outputs_dir: Path = OUTPUTS_DIR
                 parsed["styles"] = artist_prof.get("styles") or []
 
         flac_count = 0
+        inner_flac_dir = child / "flac"
+        inner_flacs_by_num: dict[int, Path] = {}
+        if inner_flac_dir.is_dir():
+            for fp in inner_flac_dir.glob("*.flac"):
+                m_fn = re.match(r"^(\d+)\b", fp.name)
+                if m_fn:
+                    inner_flacs_by_num[int(m_fn.group(1))] = fp
+
         for tr in parsed.get("tracks") or []:
-            flac_path = _match_flac_master_for_track(tr, flac_by_seed)
-            if flac_path is not None:
+            tnum = tr.get("track_num")
+            flac_path = (
+                (inner_flacs_by_num.get(int(tnum)) if tnum is not None else None)
+                or _match_flac_master_for_track(tr, flac_by_seed)
+            )
+            if flac_path is not None and flac_path.is_file():
                 flac_count += 1
                 tr["has_flac_master"] = True
                 tr["flac_size_mb"] = round(flac_path.stat().st_size / (1024 * 1024), 1)
@@ -1196,7 +1227,12 @@ def list_releases(albums_dir: Path = ALBUMS_DIR, outputs_dir: Path = OUTPUTS_DIR
         parsed["flac_master_count"] = flac_count
         releases.append(parsed)
 
-    releases.sort(key=lambda r: r.get("generated_ts", 0.0), reverse=True)
+    releases.sort(
+        key=lambda r: (
+            r.get("sort_order") if r.get("sort_order") is not None else 999,
+            -(r.get("generated_ts") or 0.0),
+        )
+    )
     return releases
 
 
@@ -1256,6 +1292,13 @@ def resolve_release_track_flac_path(
     detail = get_release_track_detail(release_id, track_id, albums_dir)
     if detail is None:
         return None
+    tnum = detail.get("track_num")
+    inner_flac_dir = (albums_dir / "release" / release_id / "flac").resolve()
+    if tnum is not None and inner_flac_dir.is_dir():
+        for fp in inner_flac_dir.glob("*.flac"):
+            m_fn = re.match(r"^(\d+)\b", fp.name)
+            if m_fn and int(m_fn.group(1)) == int(tnum) and fp.is_file():
+                return fp
     flac_by_seed = _index_outputs_flac_masters(outputs_dir)
     return _match_flac_master_for_track(detail, flac_by_seed)
 
