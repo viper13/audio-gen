@@ -2826,12 +2826,23 @@
   }
 
   // --- Audio Analysis & Transcription ---
+  function getFileExt(name) {
+    const m = String(name || "").match(/\.[^/.]+$/);
+    return m ? m[0].toLowerCase() : "";
+  }
+
   function setSelectedFile(file) {
     if (!file) return;
     state.selectedFile = file;
     const sizeMb = (file.size / (1024 * 1024)).toFixed(2);
+    const ext = getFileExt(file.name);
+    const hwLabel = state.system && state.system.backend === "torch" ? "NVIDIA CUDA" : "Apple Silicon MLX";
     $("dropTitle").textContent = file.name;
-    $("dropSub").textContent = `${sizeMb} MB · Ready to analyze locally on Apple Silicon`;
+    if (ext === ".weba" || ext === ".webm") {
+      $("dropSub").textContent = `${sizeMb} MB · Auto-converts ${ext} → 320 kbps MP3 & analyzes locally (${hwLabel})`;
+    } else {
+      $("dropSub").textContent = `${sizeMb} MB · Ready to analyze locally (${hwLabel})`;
+    }
     if (!$("analysisTitle").value.trim()) {
       $("analysisTitle").value = file.name.replace(/\.[^/.]+$/, "");
     }
@@ -2844,6 +2855,8 @@
     const analyzing = state.analysisJob && state.analysisJob.status === "running";
     const generating = state.job && state.job.status === "running";
     const depsReady = !(state.system && state.system.analysis && state.system.analysis.ready === false);
+    const ffmpegReady = !(state.system && state.system.analysis && state.system.analysis.ffmpeg === null);
+    const ext = state.selectedFile ? getFileExt(state.selectedFile.name) : "";
 
     if (analyzing) {
       btn.disabled = true;
@@ -2859,7 +2872,55 @@
       txt.textContent = "Select an Audio File to Analyze";
     } else {
       btn.disabled = false;
-      txt.textContent = `Analyze "${state.selectedFile.name}"`;
+      const autoNote = ext === ".weba" || ext === ".webm" ? " (auto → MP3)" : "";
+      txt.textContent = `Analyze "${state.selectedFile.name}"${autoNote}`;
+    }
+
+    const convBtn = $("convertMp3Btn");
+    const convTxt = $("convertMp3BtnText");
+    if (convBtn && convTxt) {
+      const showConvert = Boolean(state.selectedFile && ext !== ".mp3");
+      convBtn.classList.toggle("hidden", !showConvert);
+      convBtn.disabled = Boolean(state.convertingMp3 || !ffmpegReady);
+      convTxt.textContent = state.convertingMp3 ? "Converting to MP3..." : "⇄ Convert to MP3 ↓";
+    }
+  }
+
+  async function convertSelectedFileToMp3() {
+    if (!state.selectedFile || state.convertingMp3) return;
+    const file = state.selectedFile;
+    state.convertingMp3 = true;
+    syncAnalyzeButton();
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("bitrate", "320k");
+      const resp = await fetch("/api/analyses/convert-mp3", { method: "POST", body: fd });
+      if (!resp.ok) {
+        let msg = `MP3 conversion failed (${resp.status})`;
+        try {
+          const errJson = await resp.json();
+          if (errJson && errJson.detail) msg = errJson.detail;
+        } catch (_) {}
+        throw new Error(msg);
+      }
+      const blob = await resp.blob();
+      const stem = file.name.replace(/\.[^/.]+$/, "") || "converted";
+      const outName = `${stem}.mp3`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = outName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      toast(`Converted and downloaded "${outName}" (320 kbps MP3)`, "ok");
+    } catch (err) {
+      toast(err.message || "MP3 conversion failed", "error");
+    } finally {
+      state.convertingMp3 = false;
+      syncAnalyzeButton();
     }
   }
 
@@ -3012,7 +3073,8 @@
 
       $("resTitle").textContent = detail.title;
       const fileCountStr = detail.file_count ? ` · ${detail.file_count} files` : "";
-      $("resSub").textContent = `${detail.source_filename || "Audio"} · analyzed in ${detail.elapsed_seconds}s (${detail.task})${fileCountStr}`;
+      const convBadge = detail.converted_from ? ` (auto-converted from ${detail.converted_from} → MP3)` : "";
+      $("resSub").textContent = `${detail.source_filename || "Audio"}${convBadge} · analyzed in ${detail.elapsed_seconds}s (${detail.task})${fileCountStr}`;
       if ($("recordPathHint")) {
         $("recordPathHint").textContent = detail.record_path ? `${detail.record_path}/` : `analyses/${detail.id}/`;
       }
@@ -3090,7 +3152,7 @@
         const srcLink = document.createElement("a");
         srcLink.className = "btn-secondary";
         srcLink.href = detail.audio_url;
-        srcLink.download = detail.source_filename || detail.source_audio_file || `${detail.id}-source`;
+        srcLink.download = detail.download_filename || detail.source_filename || detail.source_audio_file || `${detail.id}-source`;
         srcLink.textContent = `Source (${detail.source_audio_file || "audio"}) ↓`;
         ex.appendChild(srcLink);
       }
@@ -3156,7 +3218,7 @@
         title: detail.title,
         subtitle: `Analyzed Audio · ${detail.bpm || "--"} BPM · Key ${detail.key || "--"}`,
         audio_url: detail.audio_url,
-        download_name: detail.source_filename || `${detail.id}.audio`,
+        download_name: detail.download_filename || detail.source_filename || `${detail.id}.audio`,
       }).then(() => {
         audioEl.currentTime = seconds;
       });
@@ -3733,6 +3795,9 @@
   });
 
   $("analyzeForm").addEventListener("submit", submitAnalyze);
+  if ($("convertMp3Btn")) {
+    $("convertMp3Btn").addEventListener("click", convertSelectedFileToMp3);
+  }
   $("cancelAnalysisBtn").addEventListener("click", async () => {
     try {
       await api("/api/analyses/cancel", { method: "POST" });
@@ -3752,7 +3817,7 @@
         title: d.title,
         subtitle: `Analyzed Audio · ${d.bpm || "--"} BPM · Key ${d.key || "--"}`,
         audio_url: d.audio_url,
-        download_name: d.source_filename || `${d.id}.audio`,
+        download_name: d.download_filename || d.source_filename || `${d.id}.audio`,
       });
     }
   });

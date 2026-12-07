@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>YuE2 MLX Studio — Local AI Song Creation &amp; Music Analysis</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261203s" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261207a" />
 </head>
 <body>
   <div class="app-shell">
@@ -399,10 +399,10 @@
 
         <form id="analyzeForm" class="composer-form">
           <div id="dropZone" class="drop-zone">
-            <input id="audioFileInput" type="file" accept=".mp3,.wav,.flac,.m4a,.aac,.ogg,.opus,.aiff,.webm,audio/*" class="hidden" />
+            <input id="audioFileInput" type="file" accept=".mp3,.wav,.flac,.m4a,.aac,.ogg,.opus,.aiff,.webm,.weba,audio/*" class="hidden" />
             <div class="drop-icon">🎵</div>
             <div id="dropTitle" class="drop-title">Drop an audio file here or click to browse</div>
-            <div id="dropSub" class="muted">Supports MP3, WAV, FLAC, M4A, AAC, OGG</div>
+            <div id="dropSub" class="muted">Supports MP3, WAV, FLAC, M4A, AAC, OGG, OPUS, WEBA / WEBM (auto-converts .weba → MP3)</div>
           </div>
 
           <div class="field">
@@ -432,10 +432,15 @@
 
           <p class="hint">Each analysis saves a self-contained record (<code>source</code> audio + all MIDI, ABC, <code>.lab</code> &amp; JSON outputs) inside the <code>analyses/</code> submodule. Weights cache in <code>models/hf-cache</code>.</p>
 
-          <button id="analyzeBtn" type="submit" class="btn-primary" disabled>
-            <span aria-hidden="true">🎛</span>
-            <span id="analyzeBtnText">Select an Audio File to Analyze</span>
-          </button>
+          <div class="analyze-action-row">
+            <button id="analyzeBtn" type="submit" class="btn-primary" disabled>
+              <span aria-hidden="true">🎛</span>
+              <span id="analyzeBtnText">Select an Audio File to Analyze</span>
+            </button>
+            <button id="convertMp3Btn" type="button" class="btn-secondary hidden" title="Convert selected audio (e.g. .weba) to 320 kbps MP3 and download">
+              <span id="convertMp3BtnText">⇄ Convert to MP3 ↓</span>
+            </button>
+          </div>
         </form>
 
         <!-- Live Analysis Progress -->
@@ -682,6 +687,6 @@
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/app.js?v=20261203s"></script>
+  <script src="/static/app.js?v=20261207a"></script>
 </body>
 </html>

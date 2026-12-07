@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -29,8 +30,20 @@ from .config import (
     compute_safe_memory_budget_gib,
 )
 
-ALLOWED_AUDIO_EXTS = {".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".aiff", ".webm"}
-_COMPRESSED_AUDIO_EXTS = {".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".webm"}
+ALLOWED_AUDIO_EXTS = {
+    ".mp3",
+    ".wav",
+    ".flac",
+    ".m4a",
+    ".aac",
+    ".ogg",
+    ".opus",
+    ".aiff",
+    ".webm",
+    ".weba",
+}
+AUTO_CONVERT_TO_MP3_EXTS = {".weba", ".webm"}
+_COMPRESSED_AUDIO_EXTS = {".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".webm", ".weba"}
 
 _CYRILLIC_MAP: dict[str, str] = {
     "а": "a", "б": "b", "в": "v", "г": "h", "ґ": "g", "д": "d", "е": "e",
@@ -181,12 +194,81 @@ def check_analysis_dependencies() -> dict:
         reason = f"Missing Python packages for audio analysis: {', '.join(missing_py)}."
     return {
         "ready": bool(ffmpeg_path) and len(missing_py) == 0,
+        "ffmpeg_ready": bool(ffmpeg_path),
         "supported": True,
         "backend": BACKEND,
         "reason": reason,
         "ffmpeg": ffmpeg_path,
         "missing_python": missing_py,
     }
+
+
+def convert_audio_to_mp3(
+    source_path: Path,
+    dest_path: Path,
+    *,
+    bitrate: str = "320k",
+    sample_rate: int = 48000,
+    cancelled: Callable[[], bool] | None = None,
+    timeout: int = 300,
+) -> Path:
+    """Transcode an audio container (e.g. .weba / .webm / .opus) to 320 kbps 48 kHz MP3 via FFmpeg."""
+    if cancelled is not None and cancelled():
+        raise InterruptedError("Audio conversion cancelled")
+    if not source_path.is_file():
+        raise FileNotFoundError(f"Input audio file not found: {source_path}")
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise RuntimeError("FFmpeg was not found in PATH and is required to convert audio to MP3.")
+
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        ffmpeg_bin,
+        "-v",
+        "error",
+        "-nostdin",
+        "-y",
+        "-i",
+        str(source_path.resolve()),
+        "-vn",
+        "-codec:a",
+        "libmp3lame",
+        "-b:a",
+        bitrate,
+        "-ar",
+        str(sample_rate),
+        str(dest_path.resolve()),
+    ]
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        try:
+            while True:
+                if cancelled is not None and cancelled():
+                    raise InterruptedError("Audio conversion cancelled")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                try:
+                    _out, err = proc.communicate(timeout=min(0.2, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            if cancelled is not None and cancelled():
+                raise InterruptedError("Audio conversion cancelled")
+            if proc.returncode != 0:
+                err_msg = (err or b"").decode("utf-8", errors="replace").strip()
+                raise RuntimeError(f"FFmpeg MP3 conversion failed: {err_msg or f'exit code {proc.returncode}'}")
+        except BaseException:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+            dest_path.unlink(missing_ok=True)
+            raise
+
+    if not dest_path.is_file() or dest_path.stat().st_size == 0:
+        dest_path.unlink(missing_ok=True)
+        raise RuntimeError("FFmpeg MP3 conversion produced an empty output file.")
+    return dest_path
 
 
 def _discover_source_audio_file(analysis_dir: Path, meta: dict[str, Any]) -> str | None:
@@ -310,6 +392,14 @@ def _render_record_readme(
     status = str(res.get("status", "complete"))
     scope_str = f"First {max_seconds:g}s" if max_seconds else "Complete Song"
 
+    orig_ext = Path(original_filename).suffix.lower()
+    src_ext = Path(source_audio_file).suffix.lower()
+    conv_note = (
+        f" *(auto-converted from `{orig_ext}` to 320 kbps MP3)*"
+        if (orig_ext and src_ext and orig_ext != src_ext)
+        else ""
+    )
+
     lines: list[str] = [
         f"# {title}",
         "",
@@ -321,7 +411,7 @@ def _render_record_readme(
         "| :--- | :--- |",
         f"| **Record ID** | `{analysis_id}` |",
         f"| **Original Source Filename** | `{original_filename}` |",
-        f"| **Stored Source Audio** | `{source_audio_file}` ({_format_bytes(source_size_bytes)}) |",
+        f"| **Stored Source Audio** | `{source_audio_file}` ({_format_bytes(source_size_bytes)}){conv_note} |",
         f"| **Source SHA-256** | `{source_sha256}` |",
         f"| **Analyzed At (UTC)** | `{created_at}` |",
         f"| **Platform / Backend** | `{platform_tag}` (`{backend}`) |",
@@ -411,8 +501,16 @@ def finalize_analysis_record(
 
     res = json.loads(res_path.read_text(encoding="utf-8"))
 
-    raw_ext = Path(original_filename).suffix.lower() or source_path.suffix.lower()
+    src_ext = source_path.suffix.lower()
+    orig_ext = Path(original_filename).suffix.lower()
+    raw_ext = src_ext if src_ext in ALLOWED_AUDIO_EXTS else (orig_ext or src_ext)
     ext = raw_ext if raw_ext in ALLOWED_AUDIO_EXTS else (raw_ext or ".audio")
+    converted_from = orig_ext if (orig_ext and orig_ext != ext) else None
+    download_filename = (
+        f"{Path(original_filename).stem}{ext}"
+        if (original_filename and converted_from)
+        else (original_filename or f"source{ext}")
+    )
     saved_audio_name = f"source{ext}"
     saved_audio_path = dest / saved_audio_name
     if source_path.resolve() != saved_audio_path.resolve():
@@ -486,6 +584,8 @@ def finalize_analysis_record(
         "analysis_id": dest.name,
         "title": title,
         "original_filename": original_filename,
+        "download_filename": download_filename,
+        "converted_from": converted_from,
         "source_audio_file": saved_audio_name,
         "source_size_bytes": source_size_bytes,
         "source_sha256": source_sha256,
@@ -566,12 +666,21 @@ def _read_analysis_entry(analysis_dir: Path, include_full: bool = False) -> dict
     source_audio = _discover_source_audio_file(analysis_dir, meta)
     has_source_audio = bool(source_audio and (analysis_dir / source_audio).is_file())
     source_size_bytes = (analysis_dir / source_audio).stat().st_size if has_source_audio and source_audio else 0
+    orig_fname = meta.get("original_filename") or source_audio or ""
+    dl_fname = meta.get("download_filename")
+    if not dl_fname:
+        if orig_fname and source_audio and Path(orig_fname).suffix.lower() != Path(source_audio).suffix.lower():
+            dl_fname = f"{Path(orig_fname).stem}{Path(source_audio).suffix.lower()}"
+        else:
+            dl_fname = orig_fname or source_audio or f"{analysis_dir.name}.audio"
 
     entry = {
         "id": analysis_dir.name,
         "record_path": f"analyses/{analysis_dir.name}",
         "title": meta.get("title") or analysis_dir.name,
-        "source_filename": meta.get("original_filename") or source_audio or "",
+        "source_filename": orig_fname,
+        "download_filename": dl_fname,
+        "converted_from": meta.get("converted_from"),
         "source_audio_file": source_audio,
         "source_size_bytes": source_size_bytes,
         "task": res.get("task", "full"),
@@ -796,16 +905,23 @@ class AnalysisManager:
             clean_title = (title or Path(original_filename).stem or "Audio Track").strip()
             analysis_id = f"{ts}-{_slugify(clean_title)}-{short}"
 
+            needs_mp3 = source_path.suffix.lower() in AUTO_CONVERT_TO_MP3_EXTS
             backend_label = "PyTorch CUDA" if BACKEND == "torch" else "MLX"
+            init_stage = "converting" if needs_mp3 else "loading"
+            init_label = (
+                f"Converting {source_path.suffix.lower()} audio to 320 kbps MP3 via FFmpeg..."
+                if needs_mp3
+                else f"Loading SheetSage2 + MERT-v2-FullSong ({backend_label}, downloads on first run)..."
+            )
             self._cancel_event = threading.Event()
             self._state = AnalysisJobState(
                 job_id=uuid.uuid4().hex[:12],
                 analysis_id=analysis_id,
                 title=clean_title,
                 status="running",
-                stage="loading",
-                stage_label=f"Loading SheetSage2 + MERT-v2-FullSong ({backend_label}, downloads on first run)...",
-                percent=5.0,
+                stage=init_stage,
+                stage_label=init_label,
+                percent=2.0 if needs_mp3 else 5.0,
                 started_at=time.time(),
             )
             self._thread = threading.Thread(
@@ -830,11 +946,40 @@ class AnalysisManager:
         max_seconds: float | None,
     ) -> None:
         dest = self.analyses_dir / analysis_id
+        converted_mp3: Path | None = None
+        working_source = temp_source
         try:
             self.analyses_dir.mkdir(parents=True, exist_ok=True)
             HF_CACHE_DIR.mkdir(parents=True, exist_ok=True)
             (HF_CACHE_DIR / "hub").mkdir(parents=True, exist_ok=True)
             budget = compute_safe_memory_budget_gib()
+
+            if temp_source.suffix.lower() in AUTO_CONVERT_TO_MP3_EXTS:
+                TMP_DIR.mkdir(parents=True, exist_ok=True)
+                mp3_fd, mp3_tmp_name = tempfile.mkstemp(prefix="yue2-weba2mp3-", suffix=".mp3", dir=str(TMP_DIR))
+                os.close(mp3_fd)
+                converted_mp3 = Path(mp3_tmp_name)
+                convert_audio_to_mp3(
+                    temp_source,
+                    converted_mp3,
+                    bitrate="320k",
+                    sample_rate=48000,
+                    cancelled=self._cancel_event.is_set,
+                )
+                working_source = converted_mp3
+                backend_label = "PyTorch CUDA" if BACKEND == "torch" else "MLX"
+                with self._lock:
+                    if self._state.status == "running":
+                        self._state.stage = "loading"
+                        self._state.stage_label = (
+                            f"Converted to MP3 · Loading SheetSage2 + MERT-v2-FullSong ({backend_label})..."
+                        )
+                        self._state.percent = 8.0
+                        snap = self._state.to_dict()
+                    else:
+                        snap = None
+                if snap is not None:
+                    self._emit("analysis_job", snap)
 
             def on_progress(evt: dict) -> None:
                 with self._lock:
@@ -869,7 +1014,7 @@ class AnalysisManager:
                 from .torch_transcription import transcribe as torch_transcribe
 
                 torch_transcribe(
-                    temp_source,
+                    working_source,
                     dest,
                     offline=False,
                     cache_dir=str(HF_CACHE_DIR / "hub"),
@@ -891,7 +1036,7 @@ class AnalysisManager:
                         return self._cancel_event.is_set()
 
                     transcribe(
-                        temp_source,
+                        working_source,
                         dest,
                         offline=False,
                         cache_dir=str(HF_CACHE_DIR / "hub"),
@@ -904,7 +1049,7 @@ class AnalysisManager:
 
             finalize_analysis_record(
                 dest,
-                source_path=temp_source,
+                source_path=working_source,
                 original_filename=original_filename,
                 title=title,
                 task=task,
@@ -947,10 +1092,12 @@ class AnalysisManager:
             self._emit("analysis_job", snap)
 
         finally:
-            try:
-                temp_source.unlink(missing_ok=True)
-            except Exception:
-                pass
+            for tmp_p in (temp_source, converted_mp3):
+                if tmp_p is not None:
+                    try:
+                        tmp_p.unlink(missing_ok=True)
+                    except Exception:
+                        pass
             gc.collect()
             if BACKEND == "torch":
                 try:

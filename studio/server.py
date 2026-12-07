@@ -45,6 +45,7 @@ from .analyzer import (
     ALLOWED_AUDIO_EXTS,
     AnalysisManager,
     check_analysis_dependencies,
+    convert_audio_to_mp3,
     create_analysis_archive,
     delete_analysis,
     get_analysis_detail,
@@ -933,7 +934,7 @@ async def api_analysis_upload(
     if ext not in ALLOWED_AUDIO_EXTS:
         raise HTTPException(
             status_code=400,
-            detail=f"Unsupported audio format {ext!r}. Use MP3, WAV, FLAC, M4A, AAC, or OGG.",
+            detail=f"Unsupported audio format {ext!r}. Use MP3, WAV, FLAC, M4A, AAC, OGG, OPUS, WEBM, or WEBA.",
         )
 
     parsed_max: float | None = None
@@ -970,6 +971,59 @@ async def api_analysis_upload(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/analyses/convert-mp3")
+async def api_analysis_convert_mp3(
+    file: UploadFile = File(...),
+    bitrate: str = Form(default="320k"),
+) -> FileResponse:
+    filename = file.filename or "audio.weba"
+    ext = Path(filename).suffix.lower()
+    if ext not in ALLOWED_AUDIO_EXTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported audio format {ext!r}. Use WEBA, WEBM, OPUS, OGG, WAV, FLAC, M4A, AAC, or MP3.",
+        )
+    if bitrate not in {"192k", "256k", "320k"}:
+        bitrate = "320k"
+
+    TMP_DIR.mkdir(parents=True, exist_ok=True)
+    in_fd, in_name = tempfile.mkstemp(prefix="yue2-conv-in-", suffix=ext or ".audio", dir=str(TMP_DIR))
+    out_fd, out_name = tempfile.mkstemp(prefix="yue2-conv-out-", suffix=".mp3", dir=str(TMP_DIR))
+    os.close(out_fd)
+    in_path = Path(in_name)
+    out_path = Path(out_name)
+    try:
+        with os.fdopen(in_fd, "wb") as out_fh:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                out_fh.write(chunk)
+        await asyncio.to_thread(
+            convert_audio_to_mp3,
+            in_path,
+            out_path,
+            bitrate=bitrate,
+            sample_rate=48000,
+        )
+    except RuntimeError as exc:
+        out_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        out_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    finally:
+        in_path.unlink(missing_ok=True)
+
+    clean_stem = "".join(c for c in (Path(filename).stem or "converted") if c not in '\\/:*?"<>|\r\n').strip() or "converted"
+    return FileResponse(
+        out_path,
+        media_type="audio/mpeg",
+        filename=f"{clean_stem}.mp3",
+        background=BackgroundTask(lambda p=out_path: p.unlink(missing_ok=True)),
+    )
+
+
 @app.get("/api/analyses/{analysis_id}")
 async def api_analysis_detail(analysis_id: str) -> dict:
     detail = get_analysis_detail(analysis_id, ANALYSES_DIR)
@@ -986,7 +1040,10 @@ async def api_analysis_audio(analysis_id: str) -> FileResponse:
     audio_path = resolve_analysis_artifact_path(analysis_id, detail["source_audio_file"], ANALYSES_DIR)
     if audio_path is None:
         raise HTTPException(status_code=404, detail="Source audio not found")
-    return FileResponse(audio_path, filename=detail.get("source_filename") or audio_path.name)
+    return FileResponse(
+        audio_path,
+        filename=detail.get("download_filename") or detail.get("source_filename") or audio_path.name,
+    )
 
 
 @app.get("/api/analyses/{analysis_id}/archive")
