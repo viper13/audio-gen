@@ -32,6 +32,7 @@ from .albums import (
     list_releases,
     move_entire_album,
     move_track_to_album,
+    resolve_album_track_flac_path,
     resolve_album_track_path,
     resolve_artist_image_path,
     resolve_release_track_flac_path,
@@ -778,6 +779,23 @@ async def api_album_track_audio(album_id: str, track_id: str) -> FileResponse:
         raise HTTPException(status_code=404, detail="Album audio not found")
     audio_path, media_type = resolved
     return FileResponse(audio_path, media_type=media_type, filename=f"{album_id}-{audio_path.name}")
+
+
+@app.get("/api/albums/{album_id}/tracks/{track_id}/flac")
+async def api_album_track_flac(
+    album_id: str,
+    track_id: str,
+    download_name: str | None = None,
+) -> FileResponse:
+    flac_path = resolve_album_track_flac_path(album_id, track_id, ALBUMS_DIR, OUTPUTS_DIR)
+    if flac_path is None or not flac_path.is_file():
+        raise HTTPException(status_code=404, detail="Lossless FLAC master not found for this track")
+    fname = f"{album_id}-{Path(track_id).stem}.flac"
+    if download_name:
+        clean_dl = "".join(c for c in download_name.strip() if c not in '\\/:*?"<>|\r\n')[:160].strip()
+        if clean_dl:
+            fname = clean_dl if clean_dl.lower().endswith(".flac") else f"{clean_dl}.flac"
+    return FileResponse(flac_path, media_type="audio/flac", filename=fname)
 
 
 @app.post("/api/albums/{album_id}/generate-counterpart")

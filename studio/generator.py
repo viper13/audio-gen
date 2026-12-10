@@ -21,6 +21,7 @@ os.environ.setdefault("MLX_ENABLE_TF32", "0")
 
 from .config import (
     ALBUMS_DIR,
+    ALBUMS_FLAC_DIR,
     BACKEND,
     CUDA_SYSMEM_FALLBACK,
     DEFAULT_MODEL_DIR,
@@ -57,7 +58,7 @@ def _resolve_target_album_dir(album_id: str, albums_dir: Path = ALBUMS_DIR) -> t
     if len(parts) == 1:
         seg = parts[0]
         if (
-            seg in {".", "..", "artists", "release"}
+            seg in {".", "..", "artists", "release", "flac"}
             or seg.startswith(".")
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}", seg)
         ):
@@ -107,6 +108,7 @@ def _export_song_to_album(
     audio_seconds: float | None = None,
     truncated: dict[str, bool] | None = None,
     albums_dir: Path = ALBUMS_DIR,
+    flac_root: Path = ALBUMS_FLAC_DIR,
 ) -> dict[str, str | None]:
     resolved_alb = _resolve_target_album_dir(params.album_id or "", albums_dir=albums_dir)
     if resolved_alb is None:
@@ -152,6 +154,18 @@ def _export_song_to_album(
         audio_dest = album_dir / f"{suffixed_stem}.flac"
         shutil.copy2(flac_path, audio_dest)
 
+    # Always duplicate lossless 24-bit/48kHz FLAC into the unified albums/flac/<album_id>/ folder
+    # (atomic hidden-tmp write so Google Drive Desktop never uploads a partial file)
+    flac_mirror_dir = (flac_root.resolve() / Path(album_id)).resolve()
+    flac_mirror_dir.mkdir(parents=True, exist_ok=True)
+    flac_mirror_dest = flac_mirror_dir / f"{suffixed_stem}.flac"
+    tmp_flac = flac_mirror_dir / f".{suffixed_stem}.{os.getpid()}.tmp.flac"
+    try:
+        shutil.copy2(flac_path, tmp_flac)
+        os.replace(tmp_flac, flac_mirror_dest)
+    finally:
+        tmp_flac.unlink(missing_ok=True)
+
     abc_dest = album_dir / f"{suffixed_stem}.abc"
     if score_path.is_file() and score_path.stat().st_size > 0:
         shutil.copy2(score_path, abc_dest)
@@ -178,6 +192,7 @@ def _export_song_to_album(
         "repetition_penalty": float(params.repetition_penalty),
         "cfg_scale": float(params.cfg_scale) if params.cfg_scale is not None else None,
         "audio_file": audio_dest.name,
+        "flac_file": f"flac/{album_id}/{flac_mirror_dest.name}",
         "abc_file": abc_dest.name if abc_dest.is_file() else None,
         "audio_seconds": round(float(audio_seconds), 2) if audio_seconds is not None else None,
         "truncated": dict(truncated) if isinstance(truncated, dict) else None,
@@ -215,6 +230,7 @@ def _export_song_to_album(
         "album_id": album_id,
         "track_stem": base_stem,
         "album_track_id": audio_dest.name,
+        "album_flac_path": str(flac_mirror_dest),
     }
 
 

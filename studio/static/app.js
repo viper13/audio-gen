@@ -595,6 +595,9 @@
       label: "Audio",
       track_id: track.track_id,
       audio_url: track.audio_url,
+      flac_url: track.flac_url,
+      has_flac_master: track.has_flac_master,
+      flac_size_mb: track.flac_size_mb,
       detail_url: track.detail_url,
       format: track.format,
       sample_rate: track.sample_rate,
@@ -631,7 +634,7 @@
     const rawStem = ($("targetStemInput") && $("targetStemInput").value.trim()) || ($("songTitle") && $("songTitle").value.trim()) || "track";
     const cleanStem = sanitizeStemPreview(rawStem, "track");
     if (albumId) {
-      preview.textContent = `albums/${albumId}/${cleanStem}_${plat}.mp3  (+ outputs/*-${plat}-*.flac)`;
+      preview.textContent = `albums/${albumId}/${cleanStem}_${plat}.mp3  (+ albums/flac/${albumId}/${cleanStem}_${plat}.flac)`;
     } else {
       const slug = cleanStem.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "track";
       preview.textContent = `outputs/<timestamp>-${slug}-${plat}-<id>/audio.flac`;
@@ -1202,12 +1205,16 @@
     const vkey = ver.key || "default";
     const hasPlatTag = vkey === "mac" || vkey === "win" || vkey === "linux";
     const platBadge = hasPlatTag ? `${platformIcon(vkey)} ${platformLabel(vkey)}` : null;
+    const streamFlacUrl = ver.flac_url || (vkey === track.active_version ? track.flac_url : null);
     const metaBits = [platBadge, track.album_title, track.artist];
     if (track.bpm) metaBits.push(track.bpm);
     if (track.key) metaBits.push(track.key);
+    if (streamFlacUrl) metaBits.push("FLAC 24-bit");
     const isRelease = track.collection === "releases";
     const numPrefix = isRelease && track.track_num != null ? `#${String(track.track_num).padStart(2, "0")} ` : "";
     const baseTitle = isRelease ? track.distrokid_title || track.title : track.title;
+    const dlExt = streamFlacUrl ? "flac" : (ver.format || "mp3").toLowerCase();
+    const albumStemName = String(ver.track_id || "track").replace(/\.[^.]+$/, "");
     return {
       id: `${isRelease ? "release" : "album"}:${track.album_id}/${ver.track_id}`,
       groupKey: trackGroupKey(track),
@@ -1216,8 +1223,8 @@
       rawTrack: track,
       title: `${numPrefix}${hasPlatTag ? `${baseTitle} [${platformLabel(vkey)}]` : baseTitle}`,
       baseSubtitle: metaBits.filter(Boolean).join(" · "),
-      audio_url: ver.audio_url,
-      download_name: isRelease ? `${releaseFileBase(track)}.${(ver.format || "mp3").toLowerCase()}` : `${track.album_id}-${ver.track_id}`,
+      audio_url: streamFlacUrl || ver.audio_url,
+      download_name: isRelease ? `${releaseFileBase(track)}.${dlExt}` : `${track.album_id}-${albumStemName}.${dlExt}`,
       album_title: track.album_title,
       artist: track.artist,
       album_id: track.album_id,
@@ -1758,7 +1765,7 @@
       renderDkField("Lyrics Languages", release.languages),
       renderDkField("Explicit Lyrics", "No (Clean)", "All tracks are clean"),
       renderDkField("AI-Generated Audio/Lyrics", "Yes (YuE2 · Apache-2.0)", "Check Audio/Music (and Lyrics where applicable)"),
-      renderDkField("FLAC Folder on Disk", `albums/release/${release.id}/flac`, "24-bit / 48 kHz stereo lossless masters")
+      renderDkField("FLAC Folder on Disk", `albums/flac/release/${release.id}`, "Unified Google Drive-synced 24-bit / 48 kHz lossless FLAC masters")
     );
     body.appendChild(grid);
 
@@ -2580,6 +2587,8 @@
           const durSec = activeVer ? activeVer.audio_seconds : track.audio_seconds;
           const fmtName = activeVer ? activeVer.format : track.format;
           const sizeMb = activeVer ? activeVer.file_size_mb : track.file_size_mb;
+          const flacUrl = (activeVer && activeVer.flac_url) || track.flac_url;
+          const flacSizeMb = (activeVer && activeVer.flac_size_mb) || track.flac_size_mb;
           const isTruncated = Boolean(activeVer ? activeVer.truncated : track.truncated);
           info.innerHTML = `
             <div class="song-title-line">
@@ -2608,6 +2617,11 @@
                 hasAudio
                   ? `<span class="badge mono">${fmtName} · ${sizeMb} MB</span>`
                   : `<span class="badge mono">${track.ode_steps || 32} steps · ${track.max_tokens || 9000} tok</span>`
+              }
+              ${
+                hasAudio && flacUrl
+                  ? `<a class="badge badge-accent mono flac-badge-link" href="${flacUrl}" download title="Web Player streams lossless 24-bit/48kHz FLAC from albums/flac/ — click to download FLAC">⬇ FLAC 24-bit${flacSizeMb ? ` · ${flacSizeMb} MB` : ""}</a>`
+                  : ""
               }
             </div>`;
           info.querySelector(".song-title").textContent = track.title;

@@ -19,6 +19,15 @@ for _std_stream in (sys.stdout, sys.stderr):
             pass
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
+
+# Load optional .env overrides (e.g. STUDIO_ALBUMS_FLAC_DIR for Google Drive sync)
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv(ROOT_DIR / ".env", override=False)
+except Exception:
+    pass
+
 ENGINE_DIR = ROOT_DIR / "engine"
 ENGINE_SRC = ENGINE_DIR / "src"
 VENDOR_YUE_SRC = ENGINE_DIR / "vendor" / "yue" / "src"
@@ -28,6 +37,7 @@ for _src_dir in (VENDOR_YUE_SRC, ENGINE_SRC):
 
 MODELS_DIR = Path(os.environ.get("STUDIO_MODELS_DIR") or (ROOT_DIR / "models")).resolve()
 ALBUMS_DIR = Path(os.environ.get("STUDIO_ALBUMS_DIR") or (ROOT_DIR / "albums")).resolve()
+ALBUMS_FLAC_DIR = Path(os.environ.get("STUDIO_ALBUMS_FLAC_DIR") or (ALBUMS_DIR / "flac")).resolve()
 ANALYSES_DIR = Path(os.environ.get("STUDIO_ANALYSES_DIR") or (ROOT_DIR / "analyses")).resolve()
 OUTPUTS_DIR = Path(os.environ.get("STUDIO_OUTPUTS_DIR") or (ROOT_DIR / "outputs")).resolve()
 CACHE_DIR = Path(os.environ.get("STUDIO_CACHE_DIR") or (ROOT_DIR / ".cache")).resolve()
