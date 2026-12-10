@@ -2206,6 +2206,254 @@ def move_entire_album(
     }
 
 
+def wipe_album_track(
+    album_id: str,
+    track_key: str,
+    *,
+    clear_notes: bool = True,
+    albums_dir: Path = ALBUMS_DIR,
+    outputs_dir: Path = OUTPUTS_DIR,
+    flac_root: Path = ALBUMS_FLAC_DIR,
+) -> dict[str, Any] | None:
+    """Wipe all generated audio, ABC scores, sidecars, FLAC mirrors, and outputs/ runs for a track while keeping its .txt prompt."""
+    if not _is_safe_segment(album_id):
+        return None
+    base = albums_dir.resolve()
+    album_dir = (base / album_id).resolve()
+    if album_dir.parent != base or not album_dir.is_dir():
+        return None
+
+    album_data = _scan_album_dir(album_dir, include_full_detail=True, flac_root=flac_root)
+    if album_data is None:
+        return None
+    matched = _find_track_in_scanned(album_data, track_key)
+    if matched is None:
+        return None
+    if not matched.get("has_audio", True):
+        raise ValueError("Track has no generated melody to wipe (already a prompt draft).")
+
+    src_stem = (
+        matched.get("review_key")
+        or matched.get("txt_stem")
+        or _split_platform_suffix(Path(matched["track_id"]).stem)[0]
+    )
+    txt_stem = matched.get("txt_stem") or src_stem
+    shared_txt = bool(
+        txt_stem
+        and any(t.get("id") != matched.get("id") and t.get("txt_stem") == txt_stem for t in album_data["tracks"])
+    )
+
+    # Ensure a .txt prompt file exists so the track remains in the album as a draft ready to generate from zero
+    dest_txt_stem = src_stem if shared_txt else txt_stem
+    txt_path = album_dir / f"{dest_txt_stem}.txt"
+    primary_sidecar = _read_version_sidecar(album_dir, Path(matched["track_id"]).stem)
+    if not txt_path.is_file():
+        style = (matched.get("style") or primary_sidecar.get("style") or matched.get("genre") or "Studio recording").strip()
+        lyrics = (matched.get("lyrics") or primary_sidecar.get("lyrics") or "").strip()
+        instrumental = bool(matched.get("instrumental", primary_sidecar.get("instrumental", False)))
+        cot_val = str(matched.get("cot") or primary_sidecar.get("cot") or "melody").lower()
+        score_label = {"full": "Full Score", "melody": "Melody Lead", "off": "Direct"}.get(cot_val, "Melody Lead")
+        ode_steps = int(matched.get("ode_steps") or primary_sidecar.get("ode_steps") or 32)
+        max_tokens = int(matched.get("max_tokens") or primary_sidecar.get("max_tokens") or 9000)
+        base_title = matched.get("base_title") or matched.get("title") or primary_sidecar.get("title") or dest_txt_stem
+        tnum = matched.get("track_num")
+        track_header = (
+            f"{int(tnum):02d} — {base_title}"
+            if tnum is not None and not re.match(r"^\d+\s*[—–\-:]", str(base_title))
+            else str(base_title)
+        )
+        alb_header = album_data.get("title") or album_id.replace("-", " ").title()
+        art_header = matched.get("artist") or album_data.get("artist") or "SVITLO"
+        inst_flag = "Yes" if instrumental else "No"
+        txt_body = (
+            "============================================================\n"
+            f"ALBUM:  {alb_header}\n"
+            f"ARTIST: {art_header}\n"
+            f"TRACK:  {track_header}\n"
+            "============================================================\n\n"
+            "[STYLE PROMPT]\n"
+            f"{style}\n\n"
+            "[YUE2 STUDIO SETTINGS]\n"
+            f"- Instrumental : {inst_flag}\n"
+            f"- Score Mode   : {score_label}\n"
+            f"- ODE Steps    : {ode_steps}\n"
+            f"- Max Tokens   : {max_tokens}\n\n"
+            "[LYRICS]\n"
+            f"{lyrics}\n"
+        )
+        txt_path.write_text(txt_body, encoding="utf-8")
+    elif not shared_txt:
+        # Strip any auto-saved `- Seed : <n>` line so regeneration from zero picks a fresh random seed
+        try:
+            raw_txt = txt_path.read_text(encoding="utf-8")
+            cleaned_txt = re.sub(r"(?im)^[ \t]*-\s*seed\s*:\s*\d+[ \t]*\r?\n", "", raw_txt)
+            if cleaned_txt != raw_txt:
+                txt_path.write_text(cleaned_txt, encoding="utf-8")
+        except Exception:
+            pass
+
+    audio_candidates: list[Path] = []
+    seen_audio: set[Path] = set()
+    for ver in (matched.get("versions") or {}).values():
+        tid = ver.get("track_id")
+        if tid:
+            ap = album_dir / tid
+            if ap.is_file() and ap not in seen_audio:
+                seen_audio.add(ap)
+                audio_candidates.append(ap)
+
+    # Also catch any older/shadowed audio files in `album_dir` sharing the same base stem
+    target_lower_stems = {src_stem.lower()}
+    if not shared_txt:
+        target_lower_stems.add(txt_stem.lower())
+    for child in album_dir.iterdir():
+        if not child.is_file() or child.name.startswith(".") or child.suffix.lower() not in AUDIO_MIME_TYPES:
+            continue
+        c_base, _ = _split_platform_suffix(child.stem)
+        if c_base.lower() in target_lower_stems and child not in seen_audio:
+            seen_audio.add(child)
+            audio_candidates.append(child)
+
+    wiped_files: list[str] = []
+    wiped_flac_files: list[str] = []
+    wiped_audio_names: set[str] = set()
+
+    def _unlink_album_artifact(path: Path) -> None:
+        if not path.is_file() or path.suffix.lower() == ".txt":
+            return
+        _AUDIO_INFO_CACHE.pop(str(path), None)
+        path.unlink(missing_ok=True)
+        if path.name not in wiped_files:
+            wiped_files.append(path.name)
+
+    for ap in audio_candidates:
+        wiped_audio_names.add(ap.name)
+        _unlink_album_artifact(ap)
+        _unlink_album_artifact(album_dir / f"{ap.stem}.abc")
+        _unlink_album_artifact(album_dir / f"{ap.stem}.json")
+        mir_flac = _resolve_mirrored_flac_path(
+            album_id,
+            ap.stem,
+            api_collection="albums",
+            flac_root=flac_root,
+        )
+        if mir_flac is not None and mir_flac.is_file():
+            _AUDIO_INFO_CACHE.pop(str(mir_flac), None)
+            mir_flac.unlink(missing_ok=True)
+            wiped_flac_files.append(mir_flac.name)
+
+    _unlink_album_artifact(album_dir / f"{src_stem}.abc")
+    _unlink_album_artifact(album_dir / f"{src_stem}.json")
+    if not shared_txt and txt_stem != src_stem:
+        _unlink_album_artifact(album_dir / f"{txt_stem}.abc")
+        _unlink_album_artifact(album_dir / f"{txt_stem}.json")
+    if len(album_data.get("tracks") or []) == 1:
+        _unlink_album_artifact(album_dir / "score.abc")
+
+    mir_album_dir = (flac_root.resolve() / album_id).resolve()
+    if mir_album_dir.parent == flac_root.resolve() and mir_album_dir.is_dir() and not any(mir_album_dir.iterdir()):
+        shutil.rmtree(mir_album_dir, ignore_errors=True)
+
+    # Remove matching raw generation runs in outputs/ so first-generation artifacts are fully wiped
+    wiped_outputs: list[str] = []
+    if outputs_dir.is_dir():
+        out_root = outputs_dir.resolve()
+        for run_dir in list(out_root.iterdir()):
+            if not run_dir.is_dir() or run_dir.name.startswith("."):
+                continue
+            smeta_path = run_dir / "studio_meta.json"
+            if not smeta_path.is_file():
+                continue
+            try:
+                smeta = json.loads(smeta_path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(smeta, dict):
+                continue
+            m_alb = str(smeta.get("album_id") or "").strip()
+            m_stem = str(smeta.get("track_stem") or "").strip().lower()
+            m_tid = str(smeta.get("album_track_id") or "").strip()
+            if m_alb == album_id and (m_stem in target_lower_stems or (m_tid and m_tid in wiped_audio_names)):
+                shutil.rmtree(run_dir, ignore_errors=True)
+                wiped_outputs.append(run_dir.name)
+
+    # Reset review mark (and optionally notes) on the wiped track
+    rev = _read_album_review(album_dir)
+    tracks_map = dict(rev.get("tracks") or {})
+    review_keys_to_reset = {src_stem} if shared_txt else {src_stem, txt_stem}
+    review_changed = False
+    now_iso = datetime.now(timezone.utc).isoformat()
+    for rk in review_keys_to_reset:
+        if rk not in tracks_map:
+            continue
+        review_changed = True
+        if clear_notes:
+            tracks_map.pop(rk, None)
+        else:
+            kept_notes = str((tracks_map.get(rk) or {}).get("notes") or "").strip()
+            if kept_notes:
+                tracks_map[rk] = {"state": "", "notes": kept_notes, "updated_at": now_iso}
+            else:
+                tracks_map.pop(rk, None)
+    if review_changed:
+        rev["tracks"] = tracks_map
+        rev["updated_at"] = now_iso
+        _write_album_review(album_dir, rev)
+
+    return {
+        "action": "wiped_track",
+        "album_id": album_id,
+        "track_stem": dest_txt_stem,
+        "review_key": dest_txt_stem,
+        "draft_track_id": txt_path.name,
+        "title": matched.get("title") or dest_txt_stem,
+        "wiped_files": wiped_files,
+        "wiped_flac_files": wiped_flac_files,
+        "wiped_outputs": wiped_outputs,
+        "notes_cleared": bool(clear_notes),
+    }
+
+
+def build_draft_track_generation_payload(
+    album_id: str,
+    track_key: str,
+    *,
+    albums_dir: Path = ALBUMS_DIR,
+    target_platform: str = PLATFORM_TAG,
+) -> dict[str, Any] | None:
+    """Build single-track generation parameters from an ungenerated (or wiped) album .txt prompt."""
+    if not _is_safe_segment(album_id):
+        return None
+    base = albums_dir.resolve()
+    album_dir = (base / album_id).resolve()
+    if album_dir.parent != base or not album_dir.is_dir():
+        return None
+
+    album_data = _scan_album_dir(album_dir, include_full_detail=True)
+    if album_data is None:
+        return None
+    matched = _find_track_in_scanned(album_data, track_key)
+    if matched is None:
+        return None
+
+    versions = matched.get("versions") or {}
+    if matched.get("has_audio", True) and target_platform in versions:
+        raise ValueError(
+            f"Track already has a _{target_platform} render. Wipe the melody first to regenerate from zero."
+        )
+
+    target_stem = (matched.get("txt_stem") or matched.get("review_key") or "").strip().lower()
+    jobs = collect_missing_album_jobs(
+        albums_dir=base,
+        album_id=album_id,
+        target_platform=target_platform,
+    )
+    for job in jobs:
+        if str(job.get("track_stem") or "").strip().lower() == target_stem:
+            return job
+    return None
+
+
 def delete_album_track(
     album_id: str,
     track_key: str,

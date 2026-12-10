@@ -19,6 +19,7 @@ from starlette.background import BackgroundTask
 
 from .albums import (
     build_counterpart_generation_payload,
+    build_draft_track_generation_payload,
     build_release_counterpart_generation_payload,
     collect_missing_album_jobs,
     collect_missing_release_jobs,
@@ -41,6 +42,7 @@ from .albums import (
     update_release_review,
     update_release_track_review,
     update_track_review,
+    wipe_album_track,
 )
 from .analyzer import (
     ALLOWED_AUDIO_EXTS,
@@ -157,6 +159,14 @@ class ReviewUpdateRequest(BaseModel):
 
 class MoveTargetRequest(BaseModel):
     target_album: Literal["final", "good"]
+
+
+class WipeTrackRequest(BaseModel):
+    clear_notes: bool = True
+
+
+class DraftTrackGenerateRequest(BaseModel):
+    precision: Literal["8bit", "bf16", "4bit", "fp8"] | None = None
 
 
 broker = EventBroker()
@@ -760,6 +770,113 @@ async def api_move_album_track(album_id: str, track_key: str, req: MoveTargetReq
         raise HTTPException(status_code=404, detail="Album or track not found")
     broker.publish("albums_updated", res)
     return res
+
+
+@app.post("/api/albums/{album_id}/tracks/{track_key}/wipe")
+async def api_wipe_album_track(
+    album_id: str,
+    track_key: str,
+    req: WipeTrackRequest | None = None,
+) -> dict:
+    _guard_active_generation_target(album_id, track_key)
+    clear_notes = True if req is None else bool(req.clear_notes)
+    try:
+        res = wipe_album_track(
+            album_id,
+            track_key,
+            clear_notes=clear_notes,
+            albums_dir=ALBUMS_DIR,
+            outputs_dir=OUTPUTS_DIR,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if res is None:
+        raise HTTPException(status_code=404, detail="Album or track not found")
+    broker.publish("albums_updated", res)
+    if res.get("wiped_outputs"):
+        broker.publish("songs_updated", {"wiped": res["wiped_outputs"]})
+    return res
+
+
+@app.post("/api/albums/{album_id}/tracks/{track_key}/generate")
+async def api_generate_album_draft_track(
+    album_id: str,
+    track_key: str,
+    req: DraftTrackGenerateRequest | None = None,
+) -> dict:
+    if analysis_manager.is_running():
+        raise HTTPException(
+            status_code=409,
+            detail="An audio analysis job is currently using the GPU. Wait for it to finish or cancel it first.",
+        )
+    try:
+        job_spec = build_draft_track_generation_payload(
+            album_id,
+            track_key,
+            albums_dir=ALBUMS_DIR,
+            target_platform=PLATFORM_TAG,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if job_spec is None:
+        raise HTTPException(status_code=404, detail="Ungenerated album track prompt not found")
+
+    req_prec = req.precision if req is not None else None
+    valid_torch = {"bf16", "fp8"}
+    valid_mlx = {"8bit", "bf16", "4bit"}
+    if BACKEND == "torch":
+        precision = req_prec if req_prec in valid_torch else "bf16"
+    else:
+        precision = req_prec if req_prec in valid_mlx else "8bit"
+
+    params = GenerateParams(
+        title=job_spec["title"],
+        style=job_spec["style"],
+        lyrics=job_spec["lyrics"],
+        cot=job_spec["cot"],
+        precision=precision,
+        ode_steps=job_spec["ode_steps"],
+        max_tokens=job_spec["max_tokens"],
+        min_tokens=job_spec["min_tokens"],
+        seed=job_spec["seed"],
+        instrumental=job_spec["instrumental"],
+        abc=job_spec["abc"],
+        temperature=job_spec["temperature"],
+        top_p=job_spec["top_p"],
+        top_k=job_spec["top_k"],
+        repetition_penalty=job_spec["repetition_penalty"],
+        cfg_scale=job_spec["cfg_scale"],
+        album_id=job_spec["album_id"],
+        track_stem=job_spec["track_stem"],
+        platform_tag=PLATFORM_TAG,
+    )
+    try:
+        snap = gen_manager.start(params)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {
+        "job": snap,
+        "track": {
+            "album_id": job_spec["album_id"],
+            "album_title": job_spec["album_title"],
+            "track_stem": job_spec["track_stem"],
+            "title": job_spec["title"],
+            "style": job_spec["style"],
+            "lyrics": job_spec["lyrics"],
+            "cot": job_spec["cot"],
+            "ode_steps": job_spec["ode_steps"],
+            "max_tokens": job_spec["max_tokens"],
+            "seed": params.seed,
+            "instrumental": job_spec["instrumental"],
+            "abc": job_spec["abc"],
+            "precision": precision,
+            "platform": PLATFORM_TAG,
+            "mode": job_spec["mode"],
+        },
+    }
 
 
 @app.delete("/api/albums/{album_id}/tracks/{track_key}")

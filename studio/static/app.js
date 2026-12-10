@@ -341,6 +341,89 @@
     }
   }
 
+  async function wipeSongInAlbum(albumId, reviewKey, trackTitle = "") {
+    if (!albumId || !reviewKey) return;
+    const label = trackTitle || reviewKey;
+    if (
+      !confirm(
+        `Wipe generated melody & audio for "${label}"?\n\nAll results of the previous generation (MP3, FLAC, ABC score, sidecar, outputs & mark/notes) will be removed while keeping the .txt prompt so you can regenerate from zero.`
+      )
+    ) {
+      return;
+    }
+    try {
+      clearPlayerIfMatching(albumId, reviewKey);
+      const res = await api(`/api/albums/${encodeURIComponent(albumId)}/tracks/${encodeURIComponent(reviewKey)}/wipe`, {
+        method: "POST",
+        body: JSON.stringify({ clear_notes: true }),
+      });
+      $("detailModal").classList.add("hidden");
+      state.collapsedAlbums.delete(albumId);
+      await refreshAlbums();
+      if (res && res.draft_track_id) {
+        requestAnimationFrame(() => {
+          const sel = `.song-card[data-track-key="${CSS.escape(`album:${albumId}/${res.draft_track_id}`)}"]`;
+          const draftCard = document.querySelector(sel);
+          if (draftCard) {
+            draftCard.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          }
+        });
+      }
+      toast(`Wiped "${label}" — click ⚡ Generate to regenerate from zero`, "ok");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  async function triggerSingleDraftGeneration(albumId, reviewKey, trackTitle = "") {
+    if (!albumId || !reviewKey) return;
+    const desiredPrecision = $("precisionSelect") ? $("precisionSelect").value : null;
+    try {
+      const resp = await api(
+        `/api/albums/${encodeURIComponent(albumId)}/tracks/${encodeURIComponent(reviewKey)}/generate`,
+        {
+          method: "POST",
+          body: JSON.stringify({ precision: desiredPrecision }),
+        }
+      );
+      if (resp.track) {
+        const tr = resp.track;
+        applyPreset(
+          {
+            name: tr.title,
+            title: tr.title,
+            style: tr.style,
+            lyrics: tr.lyrics,
+            cot: tr.cot,
+            ode_steps: tr.ode_steps,
+            max_tokens: tr.max_tokens,
+            precision: tr.precision,
+            instrumental: tr.instrumental,
+            seed: tr.seed,
+            abc: tr.abc || "",
+            album_id: tr.album_id,
+            track_stem: tr.track_stem,
+          },
+          true
+        );
+      }
+      if (resp.job) {
+        renderJob(resp.job);
+      }
+      $("detailModal").classList.add("hidden");
+      syncBatchButtons();
+      syncStatusAreaVisibility();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      const trInfo = resp.track || {};
+      toast(
+        `Started generating "${trInfo.title || trackTitle || reviewKey}" (_${trInfo.platform || getHostPlatformTag()})`,
+        "ok"
+      );
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
   async function moveAlbumToTarget(album, targetAlbum) {
     if (!album || !album.id || album.id === targetAlbum) return;
     const count = album.track_count || (album.tracks ? album.tracks.length : 0);
@@ -2800,21 +2883,52 @@
             loadBtn.textContent = loadLabel;
             loadBtn.addEventListener("click", () => loadAlbumTrackIntoStudio(track, false));
 
+            const wipeBtn = document.createElement("button");
+            wipeBtn.type = "button";
+            wipeBtn.className = "btn-wipe btn-compact";
+            const isTrackGenerating = Boolean(
+              state.job &&
+                state.job.status === "running" &&
+                state.job.params &&
+                state.job.params.album_id === track.album_id &&
+                state.job.params.track_stem === (track.txt_stem || reviewKey)
+            );
+            wipeBtn.disabled = isTrackGenerating;
+            wipeBtn.textContent = "↺ Wipe";
+            wipeBtn.title = `Wipe generated melody & audio for "${track.title}" (removes previous generation results so ⚡ Generate becomes available)`;
+            wipeBtn.addEventListener("click", () =>
+              wipeSongInAlbum(track.album_id, reviewKey, track.title)
+            );
+
             const dlLink = document.createElement("a");
             dlLink.className = "btn-icon";
             dlLink.href = activeVer.audio_url;
             dlLink.download = `${track.album_id}-${activeVer.track_id}`;
             dlLink.title = `Download ${activeVer.label} (${activeVer.format})`;
             dlLink.textContent = "↓";
-            actions.append(trStateSelect, trNoteBtn, ...moveBtns, loadBtn, inspectBtn, dlLink, trDeleteBtn);
+            actions.append(trStateSelect, trNoteBtn, ...moveBtns, loadBtn, wipeBtn, inspectBtn, dlLink, trDeleteBtn);
           } else {
+            const genDraftBtn = document.createElement("button");
+            genDraftBtn.type = "button";
+            genDraftBtn.className = "btn-batch btn-compact";
+            genDraftBtn.disabled = gpuBusyNow || !modelsReadyNow;
+            genDraftBtn.textContent = `⚡ ${platformIcon(hostPlatNow)} Generate`;
+            genDraftBtn.title = gpuBusyNow
+              ? "GPU is currently busy"
+              : !modelsReadyNow
+              ? "Download YuE2-3B weights first"
+              : `Generate "${track.title}" from zero (_${hostPlatNow}) using its .txt prompt`;
+            genDraftBtn.addEventListener("click", () =>
+              triggerSingleDraftGeneration(track.album_id, reviewKey, track.title)
+            );
+
             const loadBtn = document.createElement("button");
             loadBtn.type = "button";
             loadBtn.className = "btn-secondary btn-compact btn-load-draft";
             loadBtn.title = `Load lyrics & style into Create tab (generates _${getHostPlatformTag()})`;
             loadBtn.textContent = loadLabel;
             loadBtn.addEventListener("click", () => loadAlbumTrackIntoStudio(track, false));
-            actions.append(trStateSelect, trNoteBtn, ...moveBtns, loadBtn, inspectBtn, trDeleteBtn);
+            actions.append(trStateSelect, trNoteBtn, ...moveBtns, genDraftBtn, loadBtn, inspectBtn, trDeleteBtn);
           }
 
           card.append(playBtn, info, actions);
@@ -3463,6 +3577,23 @@
       if ($("modalMoveGoodBtn")) {
         $("modalMoveGoodBtn").classList.toggle("hidden", isRel || detail.album_id === "good");
       }
+      if ($("modalWipeTrackBtn")) {
+        $("modalWipeTrackBtn").classList.toggle("hidden", isRel || !hasAudio);
+      }
+      if ($("modalGenerateDraftBtn")) {
+        const showDraftGen = !isRel && !hasAudio;
+        $("modalGenerateDraftBtn").classList.toggle("hidden", !showDraftGen);
+        if (showDraftGen) {
+          const hostPlat = getHostPlatformTag();
+          const gpuBusy = Boolean(
+            (state.job && state.job.status === "running") ||
+              (state.analysisJob && state.analysisJob.status === "running")
+          );
+          const modelsReady = Boolean(state.models && state.models.ready);
+          $("modalGenerateDraftBtn").disabled = gpuBusy || !modelsReady;
+          $("modalGenerateDraftBtn").textContent = `⚡ ${platformIcon(hostPlat)} Generate (_${hostPlat})`;
+        }
+      }
       if ($("modalDeleteTrackBtn")) {
         $("modalDeleteTrackBtn").classList.toggle("hidden", isRel);
       }
@@ -4045,6 +4176,22 @@
       const s = state.modalSong;
       const rKey = s.review_key || s.txt_stem || s.track_id;
       moveSongToTarget(s.album_id, rKey, "good", s.title);
+    });
+  }
+  if ($("modalWipeTrackBtn")) {
+    $("modalWipeTrackBtn").addEventListener("click", () => {
+      if (!state.modalSong) return;
+      const s = state.modalSong;
+      const rKey = s.review_key || s.txt_stem || s.track_id;
+      wipeSongInAlbum(s.album_id, rKey, s.title);
+    });
+  }
+  if ($("modalGenerateDraftBtn")) {
+    $("modalGenerateDraftBtn").addEventListener("click", () => {
+      if (!state.modalSong) return;
+      const s = state.modalSong;
+      const rKey = s.review_key || s.txt_stem || s.track_id;
+      triggerSingleDraftGeneration(s.album_id, rKey, s.title);
     });
   }
   if ($("modalDeleteTrackBtn")) {
