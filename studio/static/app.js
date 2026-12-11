@@ -318,7 +318,7 @@
       );
       $("detailModal").classList.add("hidden");
       await refreshAlbums();
-      toast(`Moved "${trackTitle || res.title || reviewKey}" → albums/${targetAlbum}`, "ok");
+      toast(`Moved "${trackTitle || res.title || reviewKey}" → ${targetAlbum}/`, "ok");
     } catch (err) {
       toast(err.message, "error");
     }
@@ -429,7 +429,7 @@
     const count = album.track_count || (album.tracks ? album.tracks.length : 0);
     if (
       !confirm(
-        `Move all ${count} track(s) from "${album.title}" (albums/${album.id}) into albums/${targetAlbum}?`
+        `Move all ${count} track(s) from "${album.title}" (albums/${album.id}) into ${targetAlbum}/?`
       )
     ) {
       return;
@@ -441,11 +441,11 @@
         body: JSON.stringify({ target_album: targetAlbum }),
       });
       if (state.selectedAlbumId === album.id) {
-        state.selectedAlbumId = targetAlbum;
+        state.selectedAlbumId = null;
       }
       await refreshAlbums();
       toast(
-        `Moved ${res.moved_track_count} track(s) from "${album.title}" → albums/${targetAlbum}`,
+        `Moved ${res.moved_track_count} track(s) from "${album.title}" → ${targetAlbum}/`,
         "ok"
       );
     } catch (err) {
@@ -1798,7 +1798,7 @@
       mkBtn("btn-secondary btn-compact", "⬇ Tracklist .csv", "Download tracklist spreadsheet", () =>
         downloadBlob(sanitizeFileName(`${release.artist} - ${release.title} - Tracklist`) + ".csv", buildTracklistCsv(release), "text/csv;charset=utf-8")
       ),
-      mkBtn("btn-move btn-move-final", `⬇ All Audio (${visibleTracks.filter((t) => t.has_audio !== false).length})`, "Download every visible track renamed as '## - Artist - Title'", () =>
+      mkBtn("btn-move btn-move-examples", `⬇ All Audio (${visibleTracks.filter((t) => t.has_audio !== false).length})`, "Download every visible track renamed as '## - Artist - Title'", () =>
         downloadAllReleaseAudio(release, visibleTracks)
       )
     );
@@ -2466,30 +2466,17 @@
 
       headerActions.append(albStateSelect, albNoteBtn);
 
-      if (album.id !== "final") {
-        const albToFinalBtn = document.createElement("button");
-        albToFinalBtn.type = "button";
-        albToFinalBtn.className = "btn-move btn-move-final";
-        albToFinalBtn.textContent = "→ Final";
-        albToFinalBtn.title = `Move all tracks from "${album.title}" into albums/final`;
-        albToFinalBtn.addEventListener("click", (ev) => {
+      if (album.id !== "examples") {
+        const albToExamplesBtn = document.createElement("button");
+        albToExamplesBtn.type = "button";
+        albToExamplesBtn.className = "btn-move btn-move-examples";
+        albToExamplesBtn.textContent = "→ Examples";
+        albToExamplesBtn.title = `Move all tracks from "${album.title}" into examples/`;
+        albToExamplesBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
-          moveAlbumToTarget(album, "final");
+          moveAlbumToTarget(album, "examples");
         });
-        headerActions.appendChild(albToFinalBtn);
-      }
-
-      if (album.id !== "good") {
-        const albToGoodBtn = document.createElement("button");
-        albToGoodBtn.type = "button";
-        albToGoodBtn.className = "btn-move btn-move-good";
-        albToGoodBtn.textContent = "→ Good";
-        albToGoodBtn.title = `Move all tracks from "${album.title}" into albums/good`;
-        albToGoodBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          moveAlbumToTarget(album, "good");
-        });
-        headerActions.appendChild(albToGoodBtn);
+        headerActions.appendChild(albToExamplesBtn);
       }
 
       const albDeleteBtn = document.createElement("button");
@@ -2842,27 +2829,16 @@
           inspectBtn.addEventListener("click", () => openAlbumTrackModal(track, activeVer ? activeVer.key : null));
 
           const moveBtns = [];
-          if (track.album_id !== "final") {
-            const toFinalBtn = document.createElement("button");
-            toFinalBtn.type = "button";
-            toFinalBtn.className = "btn-move btn-move-final";
-            toFinalBtn.textContent = "→ Final";
-            toFinalBtn.title = `Move "${track.title}" into albums/final`;
-            toFinalBtn.addEventListener("click", () =>
-              moveSongToTarget(track.album_id, reviewKey, "final", track.title)
+          if (track.album_id !== "examples") {
+            const toExamplesBtn = document.createElement("button");
+            toExamplesBtn.type = "button";
+            toExamplesBtn.className = "btn-move btn-move-examples";
+            toExamplesBtn.textContent = "→ Examples";
+            toExamplesBtn.title = `Move "${track.title}" into examples/`;
+            toExamplesBtn.addEventListener("click", () =>
+              moveSongToTarget(track.album_id, reviewKey, "examples", track.title)
             );
-            moveBtns.push(toFinalBtn);
-          }
-          if (track.album_id !== "good") {
-            const toGoodBtn = document.createElement("button");
-            toGoodBtn.type = "button";
-            toGoodBtn.className = "btn-move btn-move-good";
-            toGoodBtn.textContent = "→ Good";
-            toGoodBtn.title = `Move "${track.title}" into albums/good`;
-            toGoodBtn.addEventListener("click", () =>
-              moveSongToTarget(track.album_id, reviewKey, "good", track.title)
-            );
-            moveBtns.push(toGoodBtn);
+            moveBtns.push(toExamplesBtn);
           }
 
           const trDeleteBtn = document.createElement("button");
@@ -3571,11 +3547,8 @@
         modalNotesIn.value = detail.review_notes || "";
       }
       const isRel = detail.collection === "releases";
-      if ($("modalMoveFinalBtn")) {
-        $("modalMoveFinalBtn").classList.toggle("hidden", isRel || detail.album_id === "final");
-      }
-      if ($("modalMoveGoodBtn")) {
-        $("modalMoveGoodBtn").classList.toggle("hidden", isRel || detail.album_id === "good");
+      if ($("modalMoveExamplesBtn")) {
+        $("modalMoveExamplesBtn").classList.toggle("hidden", isRel || detail.album_id === "examples");
       }
       if ($("modalWipeTrackBtn")) {
         $("modalWipeTrackBtn").classList.toggle("hidden", isRel || !hasAudio);
@@ -4162,20 +4135,12 @@
     $("detailModal").classList.add("hidden");
     loadAlbumTrackIntoStudio(s, false);
   });
-  if ($("modalMoveFinalBtn")) {
-    $("modalMoveFinalBtn").addEventListener("click", () => {
+  if ($("modalMoveExamplesBtn")) {
+    $("modalMoveExamplesBtn").addEventListener("click", () => {
       if (!state.modalSong) return;
       const s = state.modalSong;
       const rKey = s.review_key || s.txt_stem || s.track_id;
-      moveSongToTarget(s.album_id, rKey, "final", s.title);
-    });
-  }
-  if ($("modalMoveGoodBtn")) {
-    $("modalMoveGoodBtn").addEventListener("click", () => {
-      if (!state.modalSong) return;
-      const s = state.modalSong;
-      const rKey = s.review_key || s.txt_stem || s.track_id;
-      moveSongToTarget(s.album_id, rKey, "good", s.title);
+      moveSongToTarget(s.album_id, rKey, "examples", s.title);
     });
   }
   if ($("modalWipeTrackBtn")) {

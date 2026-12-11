@@ -1,0 +1,27 @@
+{
+  "title": "09 — Hundred Voices & Grand Piano (Сто Голосів і Рояль)",
+  "platform": "win",
+  "backend": "torch",
+  "precision": "bf16",
+  "style": "Experimental neoclassical choral anthem, grand piano and massive hundred-person human choir only, D minor, 72 BPM, warm resonant concert grand piano playing deep sustain-pedal bass octaves, delicate felt-hammer dynamics, and slow rolling arpeggiated chords, vast 100-voice mixed crowd of men and women singing together in a large resonant stone concert hall, starting with an intimate hushed hundred-person unison in the verse with natural shared breath and organic human micro-timing, erupting in the chorus into a colossal room-shaking four-part SATB choir wall of sound over thunderous grand piano chords, no drums, no percussion, no synthesizers, natural cathedral hall acoustics, wide audiophile dynamic range",
+  "lyrics": "[Intro]\n\n[Verse]\nСто голосів у вечірній імлі,\nДихають разом на тихій землі.\nТеплий рояль розгортає крило,\nДихає зала і множить тепло.\n\n[Instrumental]\n\n[Chorus]\nСотня сердець — мов єдина ріка,\nЛине під купол жива висота!\nГрає рояль у глибокій імлі,\nМи не одні на великій землі!\n\n[Outro]\nСто голосів затихають разом,\nТихий акорд догорає теплом...",
+  "cot": "full",
+  "seed": 1482286648,
+  "ode_steps": 32,
+  "max_tokens": 9000,
+  "min_tokens": 200,
+  "instrumental": false,
+  "temperature": 1.0,
+  "top_p": 0.95,
+  "top_k": 100,
+  "repetition_penalty": 1.2,
+  "cfg_scale": null,
+  "audio_file": "09_hundred_voices_grand_piano_win.mp3",
+  "abc_file": "09_hundred_voices_grand_piano_win.abc",
+  "audio_seconds": 112.2,
+  "truncated": {
+    "abc": false,
+    "semantic": false
+  },
+  "created_at": "2026-12-07T20:44:19.706082+00:00"
+}

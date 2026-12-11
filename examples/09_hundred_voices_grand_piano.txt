@@ -1,0 +1,57 @@
+============================================================
+ALBUM:  Good
+ARTIST: SVITLO
+TRACK:  09 — Hundred Voices & Grand Piano (Сто Голосів і Рояль)
+============================================================
+
+[METADATA]
+- Genre / Style : Experimental Choral Neoclassical / Grand Piano & 100-Voice Crowd Anthem
+- Tempo (BPM)   : 72 BPM
+- Key           : D minor
+- Mood / Vibe   : Монументальний, живий, мурашки по шкірі, єднання сотні людей в одній залі
+- Vocals        : Massive 100-Person Mixed Choir / Communal Crowd Singing (unison murmur swelling to full SATB cathedral chorus)
+- Language      : Ukrainian
+
+[STYLE PROMPT]
+Experimental neoclassical choral anthem, grand piano and massive hundred-person human choir only, D minor, 72 BPM, warm resonant concert grand piano playing deep sustain-pedal bass octaves, delicate felt-hammer dynamics, and slow rolling arpeggiated chords, vast 100-voice mixed crowd of men and women singing together in a large resonant stone concert hall, starting with an intimate hushed hundred-person unison in the verse with natural shared breath and organic human micro-timing, erupting in the chorus into a colossal room-shaking four-part SATB choir wall of sound over thunderous grand piano chords, no drums, no percussion, no synthesizers, natural cathedral hall acoustics, wide audiophile dynamic range
+
+[CONCEPT]
+Експериментальний запис ефекту «сотні живих людей в одній залі» під супровід виключно концертного рояля (10 лаконічних рядків з широкими відкритими голосними для хорового резонансу):
+- Інструмент: Лише один живий концертний рояль — від м'якого інтимного дотику молоточків у вступі до глибоких педальних басових октав і широких арпеджіо в кульмінації. Жодних барабанів чи синтезаторів.
+- Хор сотні людей: Сотня чоловічих і жіночих голосів співає як єдиний живий організм із природним спільним вдихом перед кожною фразою — від тихого унісонного шепоту-співу в куплеті до грандіозного чотириголосного хорового вибуху під куполом у приспіві.
+
+[KEY PHRASES]
+- Сто голосів у вечірній імлі
+- Теплий рояль розгортає крило
+- Сотня сердець — мов єдина ріка
+- Ми не одні на великій землі
+
+[YUE2 STUDIO SETTINGS]
+- Instrumental : No
+- Score Mode   : Full Score
+- ODE Steps    : 32 (Studio Fidelity)
+- Max Tokens   : 9000
+
+[STRUCTURE]
+Intro (Solo Grand Piano) -> Verse (100 Voices Hushed Unison + Piano) -> Instrumental (Grand Piano Octave Build) -> Chorus (Colossal 100-Person Choir + Full Grand Piano) -> Outro (Hushed Crowd Fade & Sustained Pedal Chord)
+
+[LYRICS]
+[Intro]
+
+[Verse]
+Сто голосів у вечірній імлі,
+Дихають разом на тихій землі.
+Теплий рояль розгортає крило,
+Дихає зала і множить тепло.
+
+[Instrumental]
+
+[Chorus]
+Сотня сердець — мов єдина ріка,
+Лине під купол жива висота!
+Грає рояль у глибокій імлі,
+Ми не одні на великій землі!
+
+[Outro]
+Сто голосів затихають разом,
+Тихий акорд догорає теплом...

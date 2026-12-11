@@ -9,7 +9,7 @@ import re
 import shutil
 from typing import Any
 
-from .config import ALBUMS_DIR, ALBUMS_FLAC_DIR, OUTPUTS_DIR, PLATFORM_TAG
+from .config import ALBUMS_DIR, ALBUMS_FLAC_DIR, EXAMPLES_DIR, OUTPUTS_DIR, PLATFORM_TAG
 
 AUDIO_MIME_TYPES: dict[str, str] = {
     ".mp3": "audio/mpeg",
@@ -628,7 +628,7 @@ def _scan_album_dir(
     order_by_track_num: bool = False,
     flac_root: Path = ALBUMS_FLAC_DIR,
 ) -> dict[str, Any] | None:
-    if api_collection == "albums" and album_dir.name.lower() in {"artists", "release", "flac"}:
+    if api_collection == "albums" and album_dir.name.lower() in {"artists", "release", "flac", "examples"}:
         return None
     audio_files = [
         p for p in album_dir.iterdir()
@@ -1815,7 +1815,7 @@ def collect_missing_album_jobs(
 def collect_truncated_album_jobs(
     albums_dir: Path = ALBUMS_DIR,
     album_id: str | None = None,
-    exclude_albums: set[str] | list[str] | tuple[str, ...] | None = ("final", "good"),
+    exclude_albums: set[str] | list[str] | tuple[str, ...] | None = ("examples",),
     target_platform: str = PLATFORM_TAG,
     fresh_from_txt: bool = True,
     max_tokens: int = 9000,
@@ -1948,24 +1948,26 @@ def collect_truncated_album_jobs(
 
 
 CURATED_ALBUM_DEFAULTS: dict[str, tuple[str, str]] = {
-    "final": ("Final", "Фінальні відібрані версії треків."),
-    "good": ("Good", "Підбірка вдалих треків та цікавих експериментів для збереження й подальшої модифікації."),
+    "examples": ("Examples", "Фінальні відібрані приклади, вдалі треки та цікаві експерименти для збереження й подальшої модифікації."),
 }
 
 
 def _ensure_curated_album_dir(target_album: str, albums_dir: Path = ALBUMS_DIR) -> Path:
     if target_album not in CURATED_ALBUM_DEFAULTS:
-        raise ValueError(f"Target album must be 'final' or 'good', got {target_album!r}")
+        raise ValueError(f"Target album must be 'examples', got {target_album!r}")
     base = albums_dir.resolve()
-    target_dir = (base / target_album).resolve()
-    if target_dir.parent != base:
-        raise ValueError("Invalid target album path")
+    if target_album == "examples":
+        target_dir = EXAMPLES_DIR.resolve() if base == ALBUMS_DIR.resolve() else (base.parent / "examples").resolve()
+    else:
+        target_dir = (base / target_album).resolve()
+        if target_dir.parent != base:
+            raise ValueError("Invalid target album path")
     target_dir.mkdir(parents=True, exist_ok=True)
     readme = target_dir / "README.md"
     if not readme.is_file():
         title, concept = CURATED_ALBUM_DEFAULTS[target_album]
         readme.write_text(
-            f"# {title}\n\n**Artist:** SVITLO  \n**Folder:** `albums/{target_album}`  \n**Album Concept:** {concept}\n",
+            f"# {title}\n\n**Artist:** SVITLO  \n**Folder:** `{target_album}`  \n**Album Concept:** {concept}\n",
             encoding="utf-8",
         )
     return target_dir
@@ -2066,14 +2068,14 @@ def move_track_to_album(
     target_album_id: str,
     albums_dir: Path = ALBUMS_DIR,
 ) -> dict[str, Any] | None:
-    """Move a single song (all platform renders, .abc, .json, .txt, and review notes/state) into 'final' or 'good'."""
+    """Move a single song (all platform renders, .abc, .json, .txt, and review notes/state) into 'examples'."""
     target_clean = (target_album_id or "").strip().lower()
     if target_clean not in CURATED_ALBUM_DEFAULTS:
-        raise ValueError("Target album must be 'final' or 'good'.")
+        raise ValueError("Target album must be 'examples'.")
     if not _is_safe_segment(source_album_id):
         return None
     if source_album_id == target_clean:
-        raise ValueError(f"Track is already in albums/{target_clean}.")
+        raise ValueError(f"Track is already in {target_clean}/.")
 
     base = albums_dir.resolve()
     source_dir = (base / source_album_id).resolve()
@@ -2159,10 +2161,10 @@ def move_entire_album(
     target_album_id: str,
     albums_dir: Path = ALBUMS_DIR,
 ) -> dict[str, Any] | None:
-    """Move all tracks from `source_album_id` into 'final' or 'good' and remove the emptied source album."""
+    """Move all tracks from `source_album_id` into 'examples' and remove the emptied source album."""
     target_clean = (target_album_id or "").strip().lower()
     if target_clean not in CURATED_ALBUM_DEFAULTS:
-        raise ValueError("Target album must be 'final' or 'good'.")
+        raise ValueError("Target album must be 'examples'.")
     if not _is_safe_segment(source_album_id):
         return None
     if source_album_id == target_clean:

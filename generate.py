@@ -43,8 +43,8 @@ def main() -> int:
     parser.add_argument("--album", default=None, help="Optional album folder inside albums/ to export <stem>_<mac|win>.mp3")
     parser.add_argument("--stem", default=None, help="Optional base filename stem inside the album folder")
     parser.add_argument("--all-missing", action="store_true", help="Sequentially generate all tracks not yet generated for this platform")
-    parser.add_argument("--regenerate-truncated", action="store_true", help="Sequentially regenerate all truncated tracks for this platform (excluding final & good by default)")
-    parser.add_argument("--exclude-albums", default="final,good", help="Comma-separated album folders to skip with --regenerate-truncated")
+    parser.add_argument("--regenerate-truncated", action="store_true", help="Sequentially regenerate all truncated tracks for this platform (excluding examples by default)")
+    parser.add_argument("--exclude-albums", default="examples", help="Comma-separated album folders to skip with --regenerate-truncated")
     parser.add_argument("--platform", choices=("mac", "win", "linux"), default=PLATFORM_TAG, help="Platform output suffix (default: auto-detected)")
     args = parser.parse_args()
 

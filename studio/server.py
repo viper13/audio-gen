@@ -146,7 +146,7 @@ class BatchGenerateMissingRequest(BaseModel):
 
 class BatchRegenerateTruncatedRequest(BaseModel):
     album_id: str | None = Field(default=None, max_length=120)
-    exclude_albums: list[str] = Field(default_factory=lambda: ["final", "good"])
+    exclude_albums: list[str] = Field(default_factory=lambda: ["examples"])
     fresh_from_txt: bool = True
     max_tokens: int = Field(default=9000, ge=200, le=9000)
     precision: Literal["8bit", "bf16", "4bit", "fp8"] | None = None
@@ -158,7 +158,7 @@ class ReviewUpdateRequest(BaseModel):
 
 
 class MoveTargetRequest(BaseModel):
-    target_album: Literal["final", "good"]
+    target_album: Literal["examples"]
 
 
 class WipeTrackRequest(BaseModel):

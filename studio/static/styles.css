@@ -2209,28 +2209,16 @@ input[type="range"] {
   transition: all 0.14s;
 }
 
-.btn-move-final {
+.btn-move-examples {
   background: rgba(16, 185, 129, 0.14);
   border: 1px solid rgba(16, 185, 129, 0.42);
   color: #a7f3d0;
 }
 
-.btn-move-final:hover:not(:disabled) {
+.btn-move-examples:hover:not(:disabled) {
   background: rgba(16, 185, 129, 0.25);
   border-color: rgba(16, 185, 129, 0.72);
   color: #ecfdf5;
-}
-
-.btn-move-good {
-  background: rgba(56, 189, 248, 0.14);
-  border: 1px solid rgba(56, 189, 248, 0.42);
-  color: #bae6fd;
-}
-
-.btn-move-good:hover:not(:disabled) {
-  background: rgba(56, 189, 248, 0.25);
-  border-color: rgba(56, 189, 248, 0.72);
-  color: #e0f2fe;
 }
 
 .btn-icon.btn-delete-icon {

@@ -1,0 +1,107 @@
+============================================================
+ALBUM:  Final
+ARTIST: SVITLO
+TRACK:  03 — Breathe Slow (Дихай тихо)
+============================================================
+
+[METADATA]
+- Genre / Style : Melodic Dark House / Nocturnal Ethereal Electronic
+- Tempo (BPM)   : 132 BPM
+- Key           : C# minor
+- Mood / Vibe   : Гіпнотичний, гармонійний, єдність вогню і води, нічний спокій
+- Vocals        : 2 Female Lines — Strong rich female lead + Light airy female backing echoes & harmonies
+- Language      : Ukrainian + English (full-stanza euphonic phrasing, open vowels)
+- Solo Section  : Expressive warm Solo Violin (Fire) + airy Wooden Pipe / Sopilka echoes (Water)
+
+[STYLE PROMPT]
+Ukrainian and English melodic dark house, nocturnal progressive electronic pop, C# minor, 132 BPM, two-layer female vocal arrangement, strong rich expressive female lead vocal upfront in center, light airy ethereal female backing vocal singing soft call-and-response echoes and octave-third harmonies in wide reverb, smooth legato open-vowel pronunciation, warm deep rolling house bassline, crisp steady four-on-the-floor kick, glowing analog synth arpeggios, emotional melodic solo break featuring soaring passionate solo violin intertwined with breathy wooden pipe sopilka flute echoes, fire and water harmony vibe, clean spacious audiophile mix
+
+[CONCEPT]
+Оновлена версія з акцентом на вокальну милозвучність (евфонію), чіткий 7-складовий хореїчний ритм під 132 BPM та гармонію двох стихій — Вогню і Води.
+- Жодних різких збігів приголосних (усунуто важкі кластери й перемикання мов посеред такту — кожен рядок звучить на одному плавному диханні з відкритими голосними).
+- Дві жіночі вокальні лінії: сильний, глибокий основний жіночий вокал веде головну мелодію, а легкий повітряний бек-вокал відповідає м'яким відлунням у паузах між фразами та верхніми гармоніями в приспіві.
+- Інструментальне соло перед фінальним приспівом музично розкриває дуальність стихій: пристрасна тепла сольна скрипка (Вогонь) переплітається з прохолодним диханням дерев'яної сопілки / флейти (Вода).
+
+[RHYTHM & EUPHONY NOTES]
+- Meter         : 4/4 at 132 BPM (7–8 syllables per line, trochaic pulse: DA-da DA-da DA-da DA + 1.5-beat breath pocket for airy backing echo)
+- Phonetics     : Open resonant endings (-а, -і, -о, -и / -ow, -ee, -ain, -one), liquid sonorants (l, m, n, r, v, w), strict Ukrainian у/в & і/й euphony
+- Vocal Layer 1 : Main line — strong, warm, confident female chest/mix lead
+- Vocal Layer 2 : Parenthetical (...) phrases — light, breathy, ethereal female echo & harmony
+
+[KEY PHRASES]
+- Ти — вогонь, а я — вода
+- Дві стихії у душі
+- Тиха злагода жива
+- Fire and water softly flow
+- One in quiet harmony
+
+[YUE2 STUDIO SETTINGS]
+- Instrumental : No
+- Score Mode   : Melody Lead (clear Custom ABC when generating so YuE2 composes the new Violin/Pipe Solo & 2-voice arrangement freely)
+- ODE Steps    : 32 (Studio Fidelity)
+- Max Tokens   : 5000 (~175s)
+
+[STRUCTURE]
+Intro -> Verse 1 (EN) -> Chorus (UA + EN, 2-Voice) -> Verse 2 (UA) -> Instrumental Solo (Violin & Pipe) -> Bridge -> Final Chorus -> Outro
+
+[ABC REFERENCE]
+03_dykhai_slow.abc holds the v1 reference score (K:C#m, M:4/4, Q:1/4=132, without the solo section). Clear Custom ABC in Studio to let YuE2 generate the expanded structure with the Violin & Pipe solo.
+
+[LYRICS]
+[Intro]
+Ooh... aah...
+Дихай тихо... (дихай тихо...)
+
+[Verse 1]
+Silver water, golden glow,
+Dancing where the shadows flow.
+Gentle rain and quiet fire,
+Rising softly, drifting higher.
+Coolest river, warmest light,
+Breathing slowly in the night.
+Fire and water merge as one, (merge as one...)
+Quiet harmony begun. (ooh-aah...)
+
+[Chorus]
+Дихай тихо, не спіши, (дихай тихо...)
+Дві стихії у душі. (у душі...)
+Ти — вогонь, а я — вода, (а-а, вода...)
+Тиха злагода жива. (о-о-а...)
+
+Breathe in slowly, feel the glow, (feel the glow...)
+Fire and water softly flow. (softly flow...)
+Warmest flame and coolest sea, (ooh-aah...)
+One in quiet harmony. (harmony...)
+
+[Verse 2]
+Ти — вогонь, а я — вода,
+Ніжна хвиля молода.
+Тепле сяйво на воді,
+Сяють кола золоті.
+Чисте полум'я в імлі,
+Тиха річка у теплі.
+Дві стихії — ритм один, (ритм один...)
+Лине спокій між хвилин. (між хвилин...)
+
+[Instrumental]
+
+[Bridge]
+Ooh... fire in the water... (in harmony...)
+А-а... вогонь і вода... (дихай тихо...)
+
+[Chorus]
+Дихай тихо, не спіши, (дихай тихо...)
+Дві стихії у душі. (у душі...)
+Ти — вогонь, а я — вода, (а-а, вода...)
+Тиха злагода жива. (о-о-а...)
+
+Breathe in slowly, feel the glow, (feel the glow...)
+Fire and water softly flow. (softly flow...)
+Warmest flame and coolest sea, (ooh-aah...)
+One in quiet harmony. (harmony...)
+
+[Outro]
+Дихай тихо... (дихай тихо...)
+Вогонь і вода... (о-о-а...)
+Breathe in slowly... (in harmony...)
+Ooh... aah...
