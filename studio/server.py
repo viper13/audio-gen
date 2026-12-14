@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+import ctypes
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 from typing import Literal
 
@@ -187,8 +189,25 @@ analysis_manager = AnalysisManager(
 )
 
 
+def _enable_macos_dataless_materialization() -> None:
+    """Allow launchd-managed processes on macOS to materialize cloud-backed (Google Drive / iCloud) dataless files."""
+    if sys.platform != "darwin":
+        return
+    try:
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        # <sys/resource.h>: IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES=3, IOPOL_SCOPE_PROCESS=0, ON=2
+        rc = libc.setiopolicy_np(3, 0, 2)
+        if rc == 0:
+            print("[studio] Enabled macOS VFS dataless file materialization (IOPOL_MATERIALIZE_DATALESS_FILES_ON)")
+        else:
+            print(f"[studio] Warning: setiopolicy_np(MATERIALIZE_DATALESS_FILES_ON) returned {rc}", file=sys.stderr)
+    except Exception as exc:
+        print(f"[studio] Warning: could not set macOS dataless materialization policy: {exc}", file=sys.stderr)
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
+    _enable_macos_dataless_materialization()
     broker.attach_loop(asyncio.get_running_loop())
     OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
     ANALYSES_DIR.mkdir(parents=True, exist_ok=True)
@@ -199,15 +218,42 @@ app = FastAPI(title="YuE2 MLX Studio", version="1.2.0", lifespan=_lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
-@app.middleware("http")
-async def _no_cache_ui_assets(request: Request, call_next):
-    response = await call_next(request)
-    path = request.url.path
-    if path == "/" or path.startswith("/static/"):
-        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
-        response.headers["Pragma"] = "no-cache"
-        response.headers["Expires"] = "0"
-    return response
+class _NoCacheUIAssetsMiddleware:
+    """Pure ASGI middleware to disable caching on `/` and `/static/*` without wrapping FileResponse streams."""
+
+    def __init__(self, asgi_app):
+        self.app = asgi_app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        if path != "/" and not path.startswith("/static/"):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_no_cache(message):
+            if message.get("type") == "http.response.start":
+                headers = [
+                    (k, v)
+                    for k, v in (message.get("headers") or [])
+                    if k.lower() not in (b"cache-control", b"pragma", b"expires")
+                ]
+                headers.extend(
+                    [
+                        (b"cache-control", b"no-cache, no-store, must-revalidate"),
+                        (b"pragma", b"no-cache"),
+                        (b"expires", b"0"),
+                    ]
+                )
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_no_cache)
+
+
+app.add_middleware(_NoCacheUIAssetsMiddleware)
 
 
 @app.get("/")
@@ -364,7 +410,8 @@ async def api_release_track_audio(
         if clean_dl:
             ext = audio_path.suffix.lower()
             fname = clean_dl if clean_dl.lower().endswith(ext) else f"{clean_dl}{ext}"
-    return FileResponse(audio_path, media_type=media_type, filename=fname)
+    disp = "attachment" if download_name else "inline"
+    return FileResponse(audio_path, media_type=media_type, filename=fname, content_disposition_type=disp)
 
 
 @app.get("/api/releases/{release_id}/tracks/{track_id}/flac")
@@ -381,7 +428,8 @@ async def api_release_track_flac(
         clean_dl = "".join(c for c in download_name.strip() if c not in '\\/:*?"<>|\r\n')[:160].strip()
         if clean_dl:
             fname = clean_dl if clean_dl.lower().endswith(".flac") else f"{clean_dl}.flac"
-    return FileResponse(flac_path, media_type="audio/flac", filename=fname)
+    disp = "attachment" if download_name else "inline"
+    return FileResponse(flac_path, media_type="audio/flac", filename=fname, content_disposition_type=disp)
 
 
 @app.patch("/api/releases/{release_id}/review")
@@ -895,7 +943,12 @@ async def api_album_track_audio(album_id: str, track_id: str) -> FileResponse:
     if resolved is None:
         raise HTTPException(status_code=404, detail="Album audio not found")
     audio_path, media_type = resolved
-    return FileResponse(audio_path, media_type=media_type, filename=f"{album_id}-{audio_path.name}")
+    return FileResponse(
+        audio_path,
+        media_type=media_type,
+        filename=f"{album_id}-{audio_path.name}",
+        content_disposition_type="inline",
+    )
 
 
 @app.get("/api/albums/{album_id}/tracks/{track_id}/flac")
@@ -912,7 +965,8 @@ async def api_album_track_flac(
         clean_dl = "".join(c for c in download_name.strip() if c not in '\\/:*?"<>|\r\n')[:160].strip()
         if clean_dl:
             fname = clean_dl if clean_dl.lower().endswith(".flac") else f"{clean_dl}.flac"
-    return FileResponse(flac_path, media_type="audio/flac", filename=fname)
+    disp = "attachment" if download_name else "inline"
+    return FileResponse(flac_path, media_type="audio/flac", filename=fname, content_disposition_type=disp)
 
 
 @app.post("/api/albums/{album_id}/generate-counterpart")

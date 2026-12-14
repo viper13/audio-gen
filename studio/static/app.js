@@ -3735,15 +3735,41 @@
     else audioEl.pause();
   }
 
+  let _waveformAbortCtrl = null;
+
+  function _fallbackWaveformPeaks() {
+    const bars = 120;
+    const peaks = new Float32Array(bars);
+    for (let i = 0; i < bars; i++) {
+      peaks[i] = 0.25 + 0.65 * Math.abs(Math.sin(i * 0.28) * Math.cos(i * 0.11));
+    }
+    return peaks;
+  }
+
   async function decodeWaveform(url) {
+    if (_waveformAbortCtrl) {
+      try { _waveformAbortCtrl.abort(); } catch (_) {}
+      _waveformAbortCtrl = null;
+    }
+    const isMobileOrCompact = window.matchMedia && window.matchMedia("(max-width: 900px)").matches;
+    const isLosslessFlac = /\/flac(\?|$)|\.flac(\?|$)/i.test(String(url || ""));
+    if (isMobileOrCompact || isLosslessFlac) {
+      state.waveformPeaks = _fallbackWaveformPeaks();
+      drawWaveform();
+      return;
+    }
+    const ctrl = new AbortController();
+    _waveformAbortCtrl = ctrl;
     try {
-      const resp = await fetch(url);
+      const resp = await fetch(url, { signal: ctrl.signal });
       const buf = await resp.arrayBuffer();
+      if (ctrl.signal.aborted) return;
       if (!state.audioCtx) {
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         state.audioCtx = new AudioCtx();
       }
       const decoded = await state.audioCtx.decodeAudioData(buf);
+      if (ctrl.signal.aborted) return;
       const ch = decoded.getChannelData(0);
       const bars = 120;
       const block = Math.max(1, Math.floor(ch.length / bars));
@@ -3764,12 +3790,8 @@
       state.waveformPeaks = peaks;
       drawWaveform();
     } catch (_) {
-      const bars = 120;
-      const peaks = new Float32Array(bars);
-      for (let i = 0; i < bars; i++) {
-        peaks[i] = 0.25 + 0.65 * Math.abs(Math.sin(i * 0.28) * Math.cos(i * 0.11));
-      }
-      state.waveformPeaks = peaks;
+      if (ctrl.signal.aborted) return;
+      state.waveformPeaks = _fallbackWaveformPeaks();
       drawWaveform();
     }
   }
