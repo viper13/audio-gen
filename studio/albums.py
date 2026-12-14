@@ -599,6 +599,29 @@ def _infer_cot_for_abc(abc_text: str | None, preferred_cot: str = "melody") -> s
     return "full" if preferred_cot == "full" else "melody"
 
 
+def _safe_is_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
+def _safe_is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
+def _safe_file_size_mb(path: Path | None, digits: int = 1) -> float | None:
+    if path is None:
+        return None
+    try:
+        return round(path.stat().st_size / (1024 * 1024), digits)
+    except OSError:
+        return None
+
+
 def _resolve_mirrored_flac_path(
     album_id: str,
     audio_stem: str,
@@ -609,15 +632,42 @@ def _resolve_mirrored_flac_path(
     """Resolve unified Google Drive-synced lossless FLAC duplicate in `albums/flac/...`."""
     if not _is_safe_segment(album_id) or not _is_safe_segment(audio_stem):
         return None
-    root = flac_root.resolve()
-    sub_root = (root / "release").resolve() if api_collection == "releases" else root
-    album_flac_dir = (sub_root / album_id).resolve()
-    if album_flac_dir.parent != sub_root or not album_flac_dir.is_dir():
+    try:
+        root = flac_root.resolve()
+        sub_root = (root / "release").resolve() if api_collection == "releases" else root
+        album_flac_dir = (sub_root / album_id).resolve()
+        if album_flac_dir.parent != sub_root or not album_flac_dir.is_dir():
+            return None
+        cand = (album_flac_dir / f"{audio_stem}.flac").resolve()
+        if cand.parent != album_flac_dir or not cand.is_file():
+            return None
+        return cand
+    except OSError:
         return None
-    cand = (album_flac_dir / f"{audio_stem}.flac").resolve()
-    if cand.parent != album_flac_dir or not cand.is_file():
-        return None
-    return cand
+
+
+def _list_mirrored_album_flacs(
+    album_id: str,
+    *,
+    api_collection: str = "albums",
+    flac_root: Path = ALBUMS_FLAC_DIR,
+) -> list[Path]:
+    """List Google Drive-synced `.flac` files in `albums/flac/<album_id>` (safe on CloudStorage errors)."""
+    if not _is_safe_segment(album_id):
+        return []
+    try:
+        root = flac_root.resolve()
+        sub_root = (root / "release").resolve() if api_collection == "releases" else root
+        album_flac_dir = (sub_root / album_id).resolve()
+        if album_flac_dir.parent != sub_root or not album_flac_dir.is_dir():
+            return []
+        results: list[Path] = []
+        for p in album_flac_dir.iterdir():
+            if not p.name.startswith(".") and p.suffix.lower() == ".flac" and _safe_is_file(p):
+                results.append(p)
+        return results
+    except OSError:
+        return []
 
 
 def _scan_album_dir(
@@ -632,8 +682,17 @@ def _scan_album_dir(
         return None
     audio_files = [
         p for p in album_dir.iterdir()
-        if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in AUDIO_MIME_TYPES
+        if _safe_is_file(p) and not p.name.startswith(".") and p.suffix.lower() in AUDIO_MIME_TYPES
     ]
+    local_audio_stems = {p.stem.lower() for p in audio_files}
+    for mirrored_fp in _list_mirrored_album_flacs(
+        album_dir.name,
+        api_collection=api_collection,
+        flac_root=flac_root,
+    ):
+        if mirrored_fp.stem.lower() not in local_audio_stems:
+            audio_files.append(mirrored_fp)
+            local_audio_stems.add(mirrored_fp.stem.lower())
     txt_paths = [
         p for p in album_dir.iterdir()
         if p.is_file() and p.suffix.lower() == ".txt" and not p.name.startswith(".")
@@ -703,7 +762,12 @@ def _scan_album_dir(
 
         vkey = plat or "default"
         prev = group["files_by_ver"].get(vkey)
-        if prev is None or audio_path.stat().st_mtime >= prev.stat().st_mtime:
+        try:
+            cur_mtime = audio_path.stat().st_mtime
+            prev_mtime = prev.stat().st_mtime if prev is not None else -1.0
+        except OSError:
+            continue
+        if prev is None or cur_mtime >= prev_mtime:
             group["files_by_ver"][vkey] = audio_path
 
     unmatched_txt_stems = sorted(s for s in txt_files if s not in txt_variant_sets)
@@ -720,7 +784,7 @@ def _scan_album_dir(
     sibling_slugs = {
         p.name.lower()
         for p in album_dir.parent.iterdir()
-        if p.is_dir() and p != album_dir and not p.name.startswith(".")
+        if p != album_dir and not p.name.startswith(".") and p.name.lower() != "flac" and _safe_is_dir(p)
     }
 
     all_metas = [g["meta"] for g in grouped_audio.values()] + [txt_files[s] for s in unmatched_txt_stems]
@@ -764,7 +828,10 @@ def _scan_album_dir(
             audio_path = files_by_ver.get(vkey)
             if audio_path is None:
                 continue
-            st = audio_path.stat()
+            try:
+                st = audio_path.stat()
+            except OSError:
+                continue
             mtime = float(st.st_mtime)
             group_latest_mtime = max(group_latest_mtime, mtime)
             latest_mtime = max(latest_mtime, mtime)
@@ -790,7 +857,7 @@ def _scan_album_dir(
                     flac_root=flac_root,
                 )
             )
-            flac_size_mb = round(mirrored_flac.stat().st_size / (1024 * 1024), 1) if mirrored_flac is not None else None
+            flac_size_mb = _safe_file_size_mb(mirrored_flac, digits=1)
             flac_url = f"{api_prefix}/tracks/{ver_track_id}/flac" if mirrored_flac is not None else None
 
             ver_obj: dict[str, Any] = {
@@ -1262,10 +1329,10 @@ def list_releases(albums_dir: Path = ALBUMS_DIR, outputs_dir: Path = OUTPUTS_DIR
                 or (inner_flacs_by_num.get(int(tnum)) if tnum is not None else None)
                 or _match_flac_master_for_track(tr, flac_by_seed)
             )
-            if flac_path is not None and flac_path.is_file():
+            if flac_path is not None and _safe_is_file(flac_path):
                 flac_count += 1
                 tr["has_flac_master"] = True
-                tr["flac_size_mb"] = round(flac_path.stat().st_size / (1024 * 1024), 1)
+                tr["flac_size_mb"] = _safe_file_size_mb(flac_path, digits=1)
                 tr["flac_url"] = f"/api/releases/{parsed['id']}/tracks/{tr['track_id']}/flac"
             else:
                 tr["has_flac_master"] = False
@@ -1497,11 +1564,13 @@ def collect_missing_release_jobs(
 
 
 def list_albums(albums_dir: Path = ALBUMS_DIR) -> list[dict[str, Any]]:
-    if not albums_dir.is_dir():
+    if not _safe_is_dir(albums_dir):
         return []
     albums: list[dict[str, Any]] = []
     for child in albums_dir.iterdir():
-        if child.is_dir() and not child.name.startswith("."):
+        if child.name.startswith(".") or child.name.lower() in {"artists", "release", "flac", "examples"}:
+            continue
+        if _safe_is_dir(child):
             parsed = _scan_album_dir(child, include_full_detail=False)
             if parsed is not None:
                 albums.append(parsed)
@@ -1514,10 +1583,15 @@ def resolve_album_track_path(album_id: str, track_id: str, albums_dir: Path = AL
         return None
     base = albums_dir.resolve()
     album_dir = (base / album_id).resolve()
-    if album_dir.parent != base or not album_dir.is_dir():
+    if album_dir.parent != base or not _safe_is_dir(album_dir):
         return None
     audio_path = (album_dir / track_id).resolve()
-    if audio_path.parent != album_dir or not audio_path.is_file():
+    if audio_path.parent != album_dir or not _safe_is_file(audio_path):
+        if Path(track_id).suffix.lower() == ".flac":
+            api_col = "releases" if base.name.lower() == "release" else "albums"
+            mirrored = _resolve_mirrored_flac_path(album_id, Path(track_id).stem, api_collection=api_col)
+            if mirrored is not None:
+                return mirrored, "audio/flac"
         return None
     ext = audio_path.suffix.lower()
     if ext not in AUDIO_MIME_TYPES:
@@ -1531,10 +1605,17 @@ def get_album_track_detail(album_id: str, track_id: str, albums_dir: Path = ALBU
         return None
     base = albums_dir.resolve()
     album_dir = (base / album_id).resolve()
-    if album_dir.parent != base or not album_dir.is_dir():
+    if album_dir.parent != base or not _safe_is_dir(album_dir):
         return None
     target_path = (album_dir / track_id).resolve()
-    if target_path.parent != album_dir or not target_path.is_file():
+    has_target = target_path.parent == album_dir and _safe_is_file(target_path)
+    if not has_target and Path(track_id).suffix.lower() == ".flac":
+        api_col = "releases" if base.name.lower() == "release" else "albums"
+        mirrored = _resolve_mirrored_flac_path(album_id, Path(track_id).stem, api_collection=api_col)
+        if mirrored is not None:
+            target_path = mirrored
+            has_target = True
+    if not has_target:
         return None
     ext = target_path.suffix.lower()
     if ext not in AUDIO_MIME_TYPES and ext != ".txt":
