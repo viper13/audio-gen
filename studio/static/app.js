@@ -1433,13 +1433,9 @@
     try {
       const data = await api("/api/albums");
       const albums = (data.albums || []).slice();
-      // Audio tracks newest-on-top; draft (.txt) tracks in natural tracklist order (#01..#NN)
+      // Order tracks in each album strictly by song number (#01..#NN)
       albums.forEach((album) => {
         album.tracks = (album.tracks || []).slice().sort((a, b) => {
-          const aAudio = a.has_audio !== false ? 0 : 1;
-          const bAudio = b.has_audio !== false ? 0 : 1;
-          if (aAudio !== bAudio) return aAudio - bAudio;
-          if (aAudio === 0) return (b.generated_ts || 0) - (a.generated_ts || 0);
           const aNum = a.track_num != null ? a.track_num : 9999;
           const bNum = b.track_num != null ? b.track_num : 9999;
           if (aNum !== bNum) return aNum - bNum;
@@ -1925,15 +1921,15 @@
 
     const body = mkEl("div", "dk-sheet-body");
     const formats = Array.from(new Set((release.tracks || []).map((t) => (resolveTrackVersion(t) || {}).format).filter(Boolean)));
-    body.appendChild(
-      mkEl(
-        "div",
-        "dk-tip-banner",
-        `Copy each field into DistroKid's upload form in order. Tracks are pre-sequenced (#01–#${String(release.review_counts?.perfect || 0).padStart(2, "0")} ★ Perfect first, then ✓ Good). ` +
-          `Audio files are ${formats.join("/") || "MP3"} — DistroKid accepts MP3, but WAV/FLAC is preferred if you have lossless masters. ` +
-          `Songwriter must be a real legal name, and artwork must be 3000×3000 with no URLs/social handles. Review DistroKid's current AI-content questions before submitting.`
-      )
-    );
+      body.appendChild(
+        mkEl(
+          "div",
+          "dk-tip-banner",
+          `Copy each field into DistroKid's upload form in order. Tracks are listed in track-number order (#01–#${String(release.track_count || 0).padStart(2, "0")}). ` +
+            `Audio files are ${formats.join("/") || "MP3"} — DistroKid accepts MP3, but WAV/FLAC is preferred if you have lossless masters. ` +
+            `Songwriter must be a real legal name, and artwork must be 3000×3000 with no URLs/social handles. Review DistroKid's current AI-content questions before submitting.`
+        )
+      );
 
     // Your inputs
     const inputsGrid = mkEl("div", "dk-fields-grid");
@@ -2197,31 +2193,17 @@
     content.appendChild(renderReleaseHero(release, visible));
     content.appendChild(renderDistroKidSheet(release, visible));
 
-    const tiers = [
-      { key: "perfect", cls: "tier-perfect", label: "★ Part I — Perfect", match: (t) => t.review_state === "perfect" || t.review_state === "ready_for_release" },
-      { key: "good", cls: "tier-good", label: "✓ Part II — Good", match: (t) => t.review_state === "good" },
-      { key: "other", cls: "", label: "Other / Unmarked", match: (t) => !["perfect", "ready_for_release", "good"].includes(t.review_state) },
-    ];
-    let anyShown = false;
-    tiers.forEach((tier) => {
-      const tierTracks = visible.filter(tier.match);
-      if (!tierTracks.length) return;
-      anyShown = true;
-      const sec = mkEl("div", "release-tier-section");
-      const head = mkEl("div", `release-tier-header ${tier.cls}`);
-      const nums = tierTracks.map((t) => t.track_num).filter((n) => n != null);
-      const range = nums.length ? ` (#${String(Math.min(...nums)).padStart(2, "0")}–#${String(Math.max(...nums)).padStart(2, "0")})` : "";
-      head.appendChild(mkEl("div", "release-tier-title", `${tier.label}${range}`));
-      const headRight = mkEl("div", "dk-art-row");
-      const tierSecs = tierTracks.reduce((s, t) => s + trackSeconds(t), 0);
-      headRight.appendChild(mkEl("span", "badge mono", `${tierTracks.length} tracks · ${fmtLongDuration(tierSecs)}`));
-      headRight.appendChild(mkBtn("btn-secondary btn-compact", "▶ Play Part", `Play ${tier.label}`, () => playReleaseQueue(release, tierTracks, 0, null)));
-      head.appendChild(headRight);
-      sec.appendChild(head);
-      tierTracks.forEach((t) => sec.appendChild(renderReleaseTrackCard(release, t, visible)));
-      content.appendChild(sec);
+    const orderedVisible = visible.slice().sort((a, b) => {
+      const aNum = a.track_num != null ? a.track_num : 9999;
+      const bNum = b.track_num != null ? b.track_num : 9999;
+      if (aNum !== bNum) return aNum - bNum;
+      return String(a.track_id || "").localeCompare(String(b.track_id || ""));
     });
-    if (!anyShown) {
+    if (orderedVisible.length) {
+      const listSection = mkEl("div", "release-tier-section");
+      orderedVisible.forEach((t) => listSection.appendChild(renderReleaseTrackCard(release, t, orderedVisible)));
+      content.appendChild(listSection);
+    } else {
       content.appendChild(mkEl("div", "empty-state", "No tracks match the current filters."));
     }
     if (Math.abs(window.scrollY - scrollY) > 2) window.scrollTo(0, scrollY);

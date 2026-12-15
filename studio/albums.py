@@ -28,14 +28,6 @@ IMAGE_MIME_TYPES: dict[str, str] = {
     ".webp": "image/webp",
 }
 
-_MARK_SORT_PRIORITY: dict[str, int] = {
-    "perfect": 0,
-    "ready_for_release": 0,
-    "good": 1,
-    "": 2,
-    "bad": 3,
-}
-
 VARIANT_LABELS: dict[str, str] = {
     "vocal": "Vocal",
     "instrumental": "Instrumental",
@@ -683,7 +675,7 @@ def _scan_album_dir(
     include_full_detail: bool = False,
     *,
     api_collection: str = "albums",
-    order_by_track_num: bool = False,
+    order_by_track_num: bool = True,
     flac_root: Path = ALBUMS_FLAC_DIR,
 ) -> dict[str, Any] | None:
     if api_collection == "albums" and album_dir.name.lower() in {"artists", "release", "flac", "examples"}:
@@ -942,9 +934,8 @@ def _scan_album_dir(
 
         audio_sort_key = (
             (
-                0,
                 track_num if track_num is not None else 9999,
-                _MARK_SORT_PRIORITY.get(tr_state, 2),
+                0,
                 stem_no_plat.lower(),
             )
             if order_by_track_num
@@ -1106,10 +1097,18 @@ def _scan_album_dir(
             "audio_url": None,
             "detail_url": f"{api_prefix}/tracks/{track_id}",
             "_sort_key": (
-                1,
-                track_num if track_num is not None else 9999,
-                0,
-                txt_path.name.lower(),
+                (
+                    track_num if track_num is not None else 9999,
+                    1,
+                    txt_path.name.lower(),
+                )
+                if order_by_track_num
+                else (
+                    1,
+                    track_num if track_num is not None else 9999,
+                    0,
+                    txt_path.name.lower(),
+                )
             ),
         }
         if include_full_detail:
@@ -1125,7 +1124,7 @@ def _scan_album_dir(
             )
         tracks.append(draft_entry)
 
-    # Order audio tracks newest-first, followed by draft tracks in tracklist order (#01..#NN)
+    # Order tracks strictly by track number (#01..#NN) without grouping by review mark
     tracks.sort(key=lambda t: t["_sort_key"])
     for t in tracks:
         t.pop("_sort_key", None)
