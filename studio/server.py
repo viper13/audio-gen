@@ -38,6 +38,7 @@ from .albums import (
     resolve_album_track_flac_path,
     resolve_album_track_path,
     resolve_artist_image_path,
+    resolve_release_image_path,
     resolve_release_track_flac_path,
     resolve_release_track_path,
     update_album_review,
@@ -376,6 +377,21 @@ async def api_artist_image(artist_slug: str, filename: str, download: int = 0) -
     resolved = resolve_artist_image_path(artist_slug, filename, ALBUMS_DIR)
     if resolved is None:
         raise HTTPException(status_code=404, detail="Artist image not found")
+    img_path, media_type = resolved
+    if download:
+        return FileResponse(img_path, media_type=media_type, filename=img_path.name)
+    return FileResponse(
+        img_path,
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
+@app.get("/api/releases/{release_id}/image/{filename}")
+async def api_release_image(release_id: str, filename: str, download: int = 0) -> FileResponse:
+    resolved = resolve_release_image_path(release_id, filename, ALBUMS_DIR)
+    if resolved is None:
+        raise HTTPException(status_code=404, detail="Release image not found")
     img_path, media_type = resolved
     if download:
         return FileResponse(img_path, media_type=media_type, filename=img_path.name)

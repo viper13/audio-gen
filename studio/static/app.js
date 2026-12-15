@@ -79,6 +79,100 @@
     },
   ];
 
+  const RELEASE_ALBUM_STATES = [
+    {
+      value: "ready_for_release",
+      label: "Ready for Release",
+      cls: "release-state-ready",
+      tabCls: "release-tab-ready",
+    },
+    {
+      value: "release_in_progress",
+      label: "Release in Progress",
+      cls: "release-state-progress",
+      tabCls: "release-tab-progress",
+    },
+    {
+      value: "released",
+      label: "Released",
+      cls: "release-state-released",
+      tabCls: "release-tab-released",
+    },
+  ];
+
+  function normalizeReleaseAlbumState(val) {
+    if (val === "release_in_progress" || val === "released") return val;
+    return "ready_for_release";
+  }
+
+  function getReleaseAlbumStateMeta(val) {
+    const norm = normalizeReleaseAlbumState(val);
+    return RELEASE_ALBUM_STATES.find((s) => s.value === norm) || RELEASE_ALBUM_STATES[0];
+  }
+
+  function sortReleasesInPlace() {
+    state.releases.sort((a, b) => {
+      const aRel = normalizeReleaseAlbumState(a.review_state) === "released" ? 1 : 0;
+      const bRel = normalizeReleaseAlbumState(b.review_state) === "released" ? 1 : 0;
+      if (aRel !== bRel) return aRel - bRel;
+      const aOrder = a.sort_order != null ? Number(a.sort_order) : 999;
+      const bOrder = b.sort_order != null ? Number(b.sort_order) : 999;
+      if (aOrder !== bOrder) return aOrder - bOrder;
+      return (Number(b.generated_ts) || 0) - (Number(a.generated_ts) || 0);
+    });
+  }
+
+  function createReleaseStateSelectEl(currentState, titleText, onChange) {
+    const sel = document.createElement("select");
+    const norm = normalizeReleaseAlbumState(currentState);
+    const meta = getReleaseAlbumStateMeta(norm);
+    sel.className = `state-select release-state-select ${meta.cls}`;
+    sel.title = titleText;
+    RELEASE_ALBUM_STATES.forEach((optInfo) => {
+      const o = document.createElement("option");
+      o.value = optInfo.value;
+      o.textContent = optInfo.label;
+      sel.appendChild(o);
+    });
+    sel.value = norm;
+    sel.addEventListener("click", (ev) => ev.stopPropagation());
+    sel.addEventListener("mousedown", (ev) => ev.stopPropagation());
+    sel.addEventListener("keydown", (ev) => ev.stopPropagation());
+    sel.addEventListener("change", (ev) => {
+      ev.stopPropagation();
+      const nextMeta = getReleaseAlbumStateMeta(sel.value);
+      sel.className = `state-select release-state-select ${nextMeta.cls}`;
+      onChange(sel.value);
+    });
+    return sel;
+  }
+
+  async function saveReleaseReview(releaseId, patch) {
+    try {
+      const updated = await api(`/api/releases/${encodeURIComponent(releaseId)}/review`, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      });
+      const rel = state.releases.find((r) => r.id === releaseId);
+      if (rel) {
+        rel.review_state = updated.review_state || "";
+        rel.review_state_label = updated.review_state_label || "";
+        if (updated.review_notes !== undefined) rel.review_notes = updated.review_notes || "";
+        rel.review_updated_at = updated.review_updated_at;
+      }
+      sortReleasesInPlace();
+      renderReleaseView();
+      if (patch.state !== undefined) {
+        const meta = getReleaseAlbumStateMeta(updated.review_state);
+        toast(`Marked release "${rel ? rel.title : releaseId}" as ${meta.label}`, "ok");
+      }
+      return updated;
+    } catch (err) {
+      toast(err.message, "error");
+      return null;
+    }
+  }
+
   function getReviewStateMeta(val) {
     return REVIEW_STATES.find((s) => s.value === (val || "")) || REVIEW_STATES[0];
   }
@@ -1694,11 +1788,12 @@
     // Artwork column
     const artCol = mkEl("div", "release-artwork-col");
     const frame = mkEl("div", "release-artwork-frame");
-    const artUrl = state.releaseArtMode === "profile" ? artist.profile_preview_url || artist.icon_preview_url : artist.icon_preview_url || artist.profile_preview_url;
+    const primaryIconUrl = release.icon_preview_url || artist.icon_preview_url;
+    const artUrl = state.releaseArtMode === "profile" ? artist.profile_preview_url || primaryIconUrl : primaryIconUrl || artist.profile_preview_url;
     if (artUrl) {
       const img = document.createElement("img");
       img.src = artUrl;
-      img.alt = `${release.artist} artwork`;
+      img.alt = release.icon_preview_url && state.releaseArtMode !== "profile" ? `${release.title} album icon` : `${release.artist} artwork`;
       img.loading = "lazy";
       frame.appendChild(img);
     } else {
@@ -1706,8 +1801,8 @@
     }
     artCol.appendChild(frame);
     const artSwitch = mkEl("div", "release-artwork-switch version-segmented");
-    [["icon", "Icon"], ["profile", "Portrait"]].forEach(([mode, lbl]) => {
-      const b = mkBtn("ver-seg-btn" + (state.releaseArtMode === mode ? " active" : ""), lbl, `Show artist ${lbl.toLowerCase()} image`, () => {
+    [["icon", release.icon_preview_url ? "Album Icon" : "Icon"], ["profile", "Portrait"]].forEach(([mode, lbl]) => {
+      const b = mkBtn("ver-seg-btn" + (state.releaseArtMode === mode ? " active" : ""), lbl, `Show ${lbl.toLowerCase()} image`, () => {
         state.releaseArtMode = mode;
         renderReleaseView();
       });
@@ -1724,7 +1819,11 @@
     eyebrow.appendChild(mkEl("span", "badge badge-accent mono", `${release.track_count} tracks · ${fmtLongDuration(releaseTotalSeconds(release))}`));
     if (rc.perfect) eyebrow.appendChild(mkEl("span", "badge badge-state-perfect", `★ ${rc.perfect} Perfect`));
     if (rc.good) eyebrow.appendChild(mkEl("span", "badge badge-state-good", `✓ ${rc.good} Good`));
-    if (release.review_state) eyebrow.appendChild(mkEl("span", `badge ${getReviewStateMeta(release.review_state).badgeCls}`, getReviewStateMeta(release.review_state).label));
+    eyebrow.appendChild(
+      createReleaseStateSelectEl(release.review_state, `Set release state for "${release.title}"`, (val) =>
+        saveReleaseReview(release.id, { state: val })
+      )
+    );
     top.appendChild(eyebrow);
     top.appendChild(mkEl("h2", "release-hero-title", release.title));
     top.appendChild(mkEl("div", "release-hero-artist", release.artist));
@@ -1866,8 +1965,17 @@
     body.appendChild(bioGrid);
 
     // Artwork downloads
+    const hasAlbumIcon = Boolean(release.icon_images && Object.keys(release.icon_images).length);
     const artBox = mkEl("div", "dk-bio-box");
-    artBox.appendChild(mkEl("span", "dk-field-label", "Artwork Files (artist assets — 1:1, no text)"));
+    artBox.appendChild(
+      mkEl(
+        "span",
+        "dk-field-label",
+        hasAlbumIcon
+          ? "Artwork Files (dedicated album icon + artist assets — 1:1 RGB PNG, no text)"
+          : "Artwork Files (artist assets — 1:1, no text)"
+      )
+    );
     const artRow = mkEl("div", "dk-art-row");
     const addArt = (map, kind) => {
       Object.entries(map || {})
@@ -1880,12 +1988,19 @@
           artRow.appendChild(a);
         });
     };
-    addArt(artist.icon_images, "Icon");
+    if (hasAlbumIcon) addArt(release.icon_images, "Album Icon");
+    addArt(artist.icon_images, hasAlbumIcon ? "Artist Icon" : "Icon");
     addArt(artist.profile_images, "Portrait");
-    if (!artRow.children.length) artRow.appendChild(mkEl("span", "muted", "No artist artwork found in albums/artists/"));
+    if (!artRow.children.length) artRow.appendChild(mkEl("span", "muted", "No artwork found in release folder or albums/artists/"));
     artBox.appendChild(artRow);
     artBox.appendChild(
-      mkEl("div", "dk-field-hint", "Album cover: use a 3000×3000 image (DistroKid minimum). These are artist assets — a dedicated album cover is recommended if you have one.")
+      mkEl(
+        "div",
+        "dk-field-hint",
+        hasAlbumIcon
+          ? "Dedicated 24-bit RGB album cover ready for DistroKid (3000×3000 master, or 2400×2400 < 10 MB)."
+          : "Album cover: use a 3000×3000 image (DistroKid minimum). These are artist assets — a dedicated album cover is recommended if you have one."
+      )
     );
     body.appendChild(artBox);
 
@@ -2043,13 +2158,19 @@
 
     if (tabsEl) {
       tabsEl.innerHTML = "";
-      tabsEl.classList.toggle("hidden", state.releases.length < 2);
+      tabsEl.classList.toggle("hidden", state.releases.length < 1);
       state.releases.forEach((r) => {
-        const b = mkBtn("album-tab" + (r.id === release.id ? " active" : ""), "", `${r.artist} — ${r.title}`, () => {
-          state.selectedReleaseId = r.id;
-          populateReleaseLangFilter();
-          renderReleaseView();
-        });
+        const relStateMeta = getReleaseAlbumStateMeta(r.review_state);
+        const b = mkBtn(
+          `album-tab ${relStateMeta.tabCls}` + (r.id === release.id ? " active" : ""),
+          "",
+          `${r.artist} — ${r.title} (${relStateMeta.label})`,
+          () => {
+            state.selectedReleaseId = r.id;
+            populateReleaseLangFilter();
+            renderReleaseView();
+          }
+        );
         b.append(mkEl("span", "album-tab-name", `${r.artist} — ${r.title}`), mkEl("span", "album-tab-count mono", r.track_count));
         tabsEl.appendChild(b);
       });
@@ -2171,23 +2292,19 @@
 
     state.albums.forEach((album) => {
       const isDraftOnly = (album.audio_track_count ?? album.track_count) === 0;
-      const albStateMeta = getReviewStateMeta(album.review_state);
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className =
         "album-tab" +
         (state.selectedAlbumId === album.id ? " active" : "") +
         (isDraftOnly ? " album-tab-draft" : "");
-      const stateIconPrefix = albStateMeta.shortIcon ? `${albStateMeta.shortIcon} ` : "";
       btn.innerHTML = `<span class="album-tab-name"></span><span class="album-tab-count mono">${album.track_count}</span>`;
-      btn.querySelector(".album-tab-name").textContent = `${stateIconPrefix}${album.title}`;
-      const stateLine = albStateMeta.value ? `\nState: ${albStateMeta.label}` : "";
+      btn.querySelector(".album-tab-name").textContent = album.title;
       const noteLine = album.review_notes ? `\nNote: ${album.review_notes}` : "";
       btn.title =
         (isDraftOnly
           ? `${album.title} — ${album.artist}\nDraft album (${album.track_count} prompts ready to generate)`
           : `${album.title} — ${album.artist}\nGenerated: ${fmtTimestamp(album.generated_at, true)} (${album.track_count} tracks)`) +
-        stateLine +
         noteLine;
       btn.addEventListener("click", () => {
         state.selectedAlbumId = album.id;
@@ -2369,10 +2486,6 @@
       const reviewSummaryHtml = rcBits.length
         ? `<span class="badge mono" title="Marked songs in this album">${rcBits.join(" · ")}</span>`
         : "";
-      const albStateMeta = getReviewStateMeta(album.review_state);
-      const albStateBadgeHtml = albStateMeta.value
-        ? `<span class="badge ${albStateMeta.badgeCls}">${albStateMeta.label}</span>`
-        : "";
 
       const albumEditorKey = `album:${album.id}`;
       const isAlbumNoteOpen = state.openNoteEditors.has(albumEditorKey);
@@ -2383,7 +2496,6 @@
         <div class="album-title-row">
           <span class="album-chevron" aria-hidden="true">${isCollapsed ? "▸" : "▾"}</span>
           <span class="album-title"></span>
-          ${albStateBadgeHtml}
           <span class="${countBadgeClass}">${countBadgeText}</span>
           ${platSummaryHtml}
           ${reviewSummaryHtml}
@@ -2436,12 +2548,6 @@
       const modelsReadyNow = Boolean(state.models && state.models.ready);
       const hostPlatNow = getHostPlatformTag();
 
-      const albStateSelect = createStateSelectEl(
-        album.review_state || "",
-        `Set mark / state for album "${album.title}"`,
-        (val) => saveAlbumReview(album.id, { state: val })
-      );
-
       const albNoteBtn = document.createElement("button");
       albNoteBtn.type = "button";
       albNoteBtn.className =
@@ -2464,7 +2570,7 @@
         }
       });
 
-      headerActions.append(albStateSelect, albNoteBtn);
+      headerActions.append(albNoteBtn);
 
       if (album.id !== "examples") {
         const albToExamplesBtn = document.createElement("button");

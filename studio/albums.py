@@ -59,6 +59,8 @@ REVIEW_STATES: dict[str, str] = {
     "good": "Good",
     "perfect": "Perfect",
     "ready_for_release": "Ready for Release",
+    "release_in_progress": "Release in Progress",
+    "released": "Released",
 }
 
 _REVIEW_STATE_ALIASES: dict[str, str] = {
@@ -72,6 +74,12 @@ _REVIEW_STATE_ALIASES: dict[str, str] = {
     "ready_for_release": "ready_for_release",
     "ready for release": "ready_for_release",
     "ready-for-release": "ready_for_release",
+    "release_in_progress": "release_in_progress",
+    "release in progress": "release_in_progress",
+    "release-in-progress": "release_in_progress",
+    "in_progress": "release_in_progress",
+    "in progress": "release_in_progress",
+    "released": "released",
 }
 
 _PLATFORM_STEM_RE = re.compile(r"^(.+?)[_-](mac|macos|mlx|win|windows|cuda|linux)$", re.IGNORECASE)
@@ -1277,6 +1285,65 @@ def resolve_artist_image_path(
     return img_path, IMAGE_MIME_TYPES[ext]
 
 
+def resolve_release_image_path(
+    release_id: str,
+    filename: str,
+    albums_dir: Path = ALBUMS_DIR,
+) -> tuple[Path, str] | None:
+    if not _is_safe_segment(release_id) or not _is_safe_segment(filename):
+        return None
+    release_root = (albums_dir / "release").resolve()
+    release_dir = (release_root / release_id).resolve()
+    if release_dir.parent != release_root or not release_dir.is_dir():
+        return None
+    img_path = (release_dir / filename).resolve()
+    if img_path.parent != release_dir or not img_path.is_file():
+        return None
+    ext = img_path.suffix.lower()
+    if ext not in IMAGE_MIME_TYPES:
+        return None
+    return img_path, IMAGE_MIME_TYPES[ext]
+
+
+def _scan_release_icon_images(release_dir: Path, release_id: str) -> dict[str, dict[str, Any]]:
+    icon_map: dict[str, dict[str, Any]] = {}
+    meta_path = release_dir / "release.json"
+    raw_map: dict[str, Any] = {}
+    if meta_path.is_file():
+        try:
+            loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("icon_images"), dict):
+                raw_map = loaded["icon_images"]
+        except Exception:
+            raw_map = {}
+
+    for res_key, fname in raw_map.items():
+        if not isinstance(fname, str) or not _is_safe_segment(fname):
+            continue
+        fpath = release_dir / fname
+        if fpath.is_file() and fpath.suffix.lower() in IMAGE_MIME_TYPES:
+            icon_map[str(res_key)] = {
+                "filename": fname,
+                "url": f"/api/releases/{release_id}/image/{fname}",
+                "size_mb": round(fpath.stat().st_size / (1024 * 1024), 2),
+            }
+
+    for fpath in sorted(release_dir.iterdir(), key=lambda p: p.name.lower()):
+        if not fpath.is_file() or fpath.suffix.lower() not in IMAGE_MIME_TYPES:
+            continue
+        m_res = re.search(r"_icon_(\d+x\d+)$", fpath.stem, flags=re.IGNORECASE)
+        if not m_res:
+            continue
+        res_key = m_res.group(1).lower()
+        if res_key not in icon_map:
+            icon_map[res_key] = {
+                "filename": fpath.name,
+                "url": f"/api/releases/{release_id}/image/{fpath.name}",
+                "size_mb": round(fpath.stat().st_size / (1024 * 1024), 2),
+            }
+    return icon_map
+
+
 def list_releases(albums_dir: Path = ALBUMS_DIR, outputs_dir: Path = OUTPUTS_DIR) -> list[dict[str, Any]]:
     release_root = albums_dir / "release"
     if not release_root.is_dir():
@@ -1307,6 +1374,15 @@ def list_releases(albums_dir: Path = ALBUMS_DIR, outputs_dir: Path = OUTPUTS_DIR
                 parsed["secondary_genre"] = artist_prof.get("secondary_genre")
             if not parsed.get("styles"):
                 parsed["styles"] = artist_prof.get("styles") or []
+
+        release_icon_map = _scan_release_icon_images(child, parsed["id"])
+        parsed["icon_images"] = release_icon_map
+        parsed["icon_preview_url"] = (
+            release_icon_map.get("1024x1024")
+            or release_icon_map.get("2400x2400")
+            or release_icon_map.get("3000x3000")
+            or {}
+        ).get("url")
 
         flac_count = 0
         inner_flac_dir = child / "flac"
@@ -1343,6 +1419,7 @@ def list_releases(albums_dir: Path = ALBUMS_DIR, outputs_dir: Path = OUTPUTS_DIR
 
     releases.sort(
         key=lambda r: (
+            1 if r.get("review_state") == "released" else 0,
             r.get("sort_order") if r.get("sort_order") is not None else 999,
             -(r.get("generated_ts") or 0.0),
         )
@@ -1515,6 +1592,13 @@ def update_release_review(
     notes: str | None = None,
     albums_dir: Path = ALBUMS_DIR,
 ) -> dict[str, Any] | None:
+    if state is not None:
+        norm = normalize_review_state(state)
+        if norm not in {"ready_for_release", "release_in_progress", "released"}:
+            raise ValueError(
+                f"Unsupported release state {state!r}. Allowed: ready_for_release, release_in_progress, released."
+            )
+        state = norm
     return update_album_review(release_id, state=state, notes=notes, albums_dir=albums_dir / "release")
 
 
