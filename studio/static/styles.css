@@ -2754,3 +2754,126 @@ input[type="range"] {
   border-color: rgba(16, 185, 129, 0.75);
   color: #ecfdf5;
 }
+
+
+/* --- Lyrics & Backing Vocals Tab --- */
+.lyrics-filter-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.lyrics-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 420px;
+  overflow-y: auto;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+}
+
+.lyrics-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.02);
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s;
+  text-align: left;
+  width: 100%;
+  color: inherit;
+  font: inherit;
+}
+
+.lyrics-line:hover {
+  background: rgba(245, 158, 11, 0.08);
+  border-color: rgba(245, 158, 11, 0.28);
+}
+
+.lyrics-line.role-backing {
+  margin-left: 18px;
+  width: calc(100% - 18px);
+  background: rgba(168, 85, 247, 0.1);
+  border-color: rgba(168, 85, 247, 0.28);
+}
+
+.lyrics-line.role-backing:hover {
+  background: rgba(168, 85, 247, 0.18);
+  border-color: rgba(168, 85, 247, 0.52);
+}
+
+.lyrics-line.role-backing_double {
+  margin-left: 18px;
+  width: calc(100% - 18px);
+  background: rgba(56, 189, 248, 0.07);
+  border-color: rgba(56, 189, 248, 0.22);
+  opacity: 0.85;
+}
+
+.lyrics-time {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--text-muted);
+  padding-top: 2px;
+  min-width: 78px;
+}
+
+.lyrics-role-badge {
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 999px;
+  margin-top: 1px;
+}
+
+.lyrics-role-badge.badge-lead {
+  background: rgba(52, 211, 153, 0.16);
+  color: #6ee7b7;
+  border: 1px solid rgba(52, 211, 153, 0.35);
+}
+
+.lyrics-role-badge.badge-backing {
+  background: rgba(168, 85, 247, 0.22);
+  color: #e9d5ff;
+  border: 1px solid rgba(168, 85, 247, 0.5);
+}
+
+.lyrics-role-badge.badge-double {
+  background: rgba(56, 189, 248, 0.18);
+  color: #bae6fd;
+  border: 1px solid rgba(56, 189, 248, 0.42);
+}
+
+.lyrics-text {
+  flex: 1 1 auto;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: #eef2ff;
+}
+
+.lyrics-line.role-backing .lyrics-text {
+  color: #f3e8ff;
+  font-style: italic;
+}
+
+.lyrics-double-tag {
+  display: inline-block;
+  margin-left: 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(168, 85, 247, 0.18);
+  border: 1px solid rgba(168, 85, 247, 0.38);
+  color: #d8b4fe;
+  vertical-align: middle;
+}

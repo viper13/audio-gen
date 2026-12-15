@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>YuE2 MLX Studio — Local AI Song Creation &amp; Music Analysis</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261214b" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261215a" />
 </head>
 <body>
   <div class="app-shell">
@@ -31,6 +31,7 @@
         <button id="tabAlbums" class="mode-tab" type="button" data-tab="albums">♫ Albums <span id="tabAlbumsCount" class="tab-badge mono">0</span></button>
         <button id="tabRelease" class="mode-tab" type="button" data-tab="release">🚀 Release <span id="tabReleaseCount" class="tab-badge mono">0</span></button>
         <button id="tabAnalyze" class="mode-tab" type="button" data-tab="analyze">🎛 Analyze</button>
+        <button id="tabLyrics" class="mode-tab" type="button" data-tab="lyrics">🎤 Lyrics</button>
       </nav>
 
       <div class="topbar-telemetry">
@@ -570,6 +571,220 @@
       </section>
     </main>
 
+    <!-- VIEW 4: VIDEO / AUDIO LYRICS & BACKING VOCALS -->
+    <main id="lyricsView" class="workspace hidden">
+      <!-- Left: Upload Video/Audio & Configure Transcription -->
+      <section class="panel">
+        <div class="panel-header">
+          <div>
+            <h1>Lyrics &amp; Backing Vocals</h1>
+            <p class="muted">Extract audio from <strong>MP4 / video</strong> or audio files, split <strong>Lead vs. Backing vocals</strong>, and transcribe lyrics in <strong>UA, EN, RU</strong> locally on GPU.</p>
+          </div>
+        </div>
+
+        <div id="lyricsDepWarning" class="notice notice-warn hidden">
+          <strong>Missing dependency:</strong> Lyrics transcription requires <code>ffmpeg</code> and <code>faster-whisper</code>.
+        </div>
+
+        <form id="lyricsForm" class="composer-form">
+          <div id="lyricsDropZone" class="drop-zone">
+            <input id="lyricsFileInput" type="file" accept=".mp4,.mkv,.mov,.avi,.webm,.m4v,.ts,.wmv,.mp3,.wav,.flac,.m4a,.aac,.ogg,.opus,.aiff,.weba,video/*,audio/*" class="hidden" />
+            <div class="drop-icon">🎬</div>
+            <div id="lyricsDropTitle" class="drop-title">Drop an MP4 video or audio file here, or click to browse</div>
+            <div id="lyricsDropSub" class="muted">Supports MP4, MKV, MOV, WEBM, MP3, WAV, FLAC, M4A, OGG, OPUS</div>
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="lyricsTrackTitle">Track Name (optional)</label>
+            <input id="lyricsTrackTitle" type="text" placeholder="Auto-filled from filename" maxlength="120" />
+          </div>
+
+          <div class="settings-grid">
+            <div class="field">
+              <label class="field-label" for="lyricsLanguage">Language</label>
+              <select id="lyricsLanguage">
+                <option value="auto" selected>Auto-Detect (UA / EN / RU)</option>
+                <option value="uk">Ukrainian (UA)</option>
+                <option value="en">English (EN)</option>
+                <option value="ru">Russian (RU)</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label class="field-label" for="lyricsSeparationMode">Vocal Separation</label>
+              <select id="lyricsSeparationMode">
+                <option value="lead_backing" selected>Lead + Backing Split (BS-RoFormer + Karaoke)</option>
+                <option value="vocals_only">Vocals Only (BS-RoFormer)</option>
+                <option value="none">Direct Audio (No Separation)</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label class="field-label" for="lyricsWhisperModel">Whisper Model</label>
+              <select id="lyricsWhisperModel">
+                <option value="large-v3-turbo" selected>large-v3-turbo (Fast &amp; Accurate)</option>
+                <option value="large-v3">large-v3 (Highest Accuracy UA/RU)</option>
+                <option value="medium">medium (Lighter / Faster)</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label class="field-label" for="lyricsMaxSec">Process Length</label>
+              <select id="lyricsMaxSec">
+                <option value="" selected>Complete Track</option>
+                <option value="60">First 60 seconds (Quick test)</option>
+                <option value="120">First 2 minutes</option>
+              </select>
+            </div>
+          </div>
+
+          <p class="hint">Models cache locally in <code>models/audio-separator</code> &amp; <code>models/whisper</code> (first run downloads weights once). Output saves to <code>transcripts/</code> with playable Lead &amp; Backing stems.</p>
+
+          <div class="analyze-action-row">
+            <button id="lyricsSubmitBtn" type="submit" class="btn-primary" disabled>
+              <span aria-hidden="true">🎤</span>
+              <span id="lyricsSubmitBtnText">Select a Video or Audio File</span>
+            </button>
+          </div>
+        </form>
+
+        <!-- Live Transcription Progress -->
+        <div id="lyricsJobPanel" class="analysis-job-card hidden">
+          <div class="job-header">
+            <div class="job-title-group">
+              <div id="lyricsEq" class="eq-bars" aria-hidden="true">
+                <span></span><span></span><span></span><span></span>
+              </div>
+              <div>
+                <div class="job-title" id="lyricsJobTitle">Transcribing...</div>
+                <div class="job-sub" id="lyricsJobStage">Preparing...</div>
+              </div>
+            </div>
+            <div class="job-right-actions">
+              <span id="lyricsJobElapsed" class="mono muted">0.0s</span>
+              <button id="cancelLyricsBtn" class="btn-danger btn-compact hidden" type="button">Cancel</button>
+            </div>
+          </div>
+          <div class="progress-block">
+            <div class="progress-meta">
+              <span id="lyricsJobMetrics" class="mono muted">Working...</span>
+              <span id="lyricsJobPct" class="mono">0%</span>
+            </div>
+            <div class="progress-track">
+              <div id="lyricsJobBar" class="progress-fill" style="width: 0%"></div>
+            </div>
+          </div>
+          <div id="lyricsJobError" class="error-banner hidden"></div>
+        </div>
+
+        <!-- History List -->
+        <div class="analysis-history-block">
+          <div class="label-row">
+            <span class="field-label">Transcribed Tracks <span id="lyricsCount" class="count-badge">0</span></span>
+          </div>
+          <div id="lyricsList" class="song-list compact-list">
+            <div class="empty-state compact-empty">
+              <p class="muted">No transcribed tracks yet.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right: Lyrics & Backing Vocals Inspector -->
+      <section class="panel analysis-inspector">
+        <div id="lyricsEmptyInspector" class="empty-state">
+          <div class="empty-icon">🎤</div>
+          <div class="empty-title">Upload an MP4 or song to extract lyrics &amp; backing vocals</div>
+          <p class="muted">Audio is extracted via <strong>ffmpeg</strong>, split into <strong>Lead</strong> and <strong>Backing Vocal</strong> stems on your GPU, and transcribed in <strong>UA, EN, or RU</strong> with clickable timestamps and <code>[Back Vocal]</code> markers.</p>
+        </div>
+
+        <div id="lyricsResultView" class="hidden">
+          <div class="panel-header">
+            <div>
+              <h2 id="lyricsResTitle">Track Title</h2>
+              <p id="lyricsResSub" class="muted">—</p>
+            </div>
+            <div class="song-actions">
+              <button id="lyricsLoadComposerBtn" class="btn-primary btn-compact" type="button">✦ Send Lyrics to Create</button>
+            </div>
+          </div>
+
+          <!-- Stem Playback Switcher -->
+          <div class="inspector-section">
+            <div class="label-row">
+              <span class="field-label">Listen &amp; Solo Stems</span>
+              <span class="hint">Click any lyric line below to jump to that timestamp</span>
+            </div>
+            <div id="lyricsStemBar" class="badges-row"></div>
+          </div>
+
+          <!-- KPI Grid -->
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <span class="kpi-label">Language</span>
+              <div id="lyricsKpiLang" class="kpi-val mono">—</div>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Duration</span>
+              <div id="lyricsKpiDuration" class="kpi-val mono">—</div>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Lead Lines</span>
+              <div id="lyricsKpiLead" class="kpi-val mono">—</div>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Back Vocals</span>
+              <div id="lyricsKpiBacking" class="kpi-val mono">—</div>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Chorus Doubles</span>
+              <div id="lyricsKpiDoubled" class="kpi-val mono">—</div>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Model</span>
+              <div id="lyricsKpiModel" class="kpi-val mono">—</div>
+            </div>
+          </div>
+
+          <!-- Timestamped Timeline -->
+          <div class="inspector-section">
+            <div class="label-row">
+              <span class="field-label">Timestamped Lyrics &amp; Backing Vocal Marks</span>
+              <div class="lyrics-filter-group" id="lyricsFilterGroup">
+                <button type="button" class="btn-pill active" data-filter="all">All</button>
+                <button type="button" class="btn-pill" data-filter="lead">Lead Only</button>
+                <button type="button" class="btn-pill" data-filter="backing">Back Vocals</button>
+                <button type="button" class="btn-pill" data-filter="raw_all">+ Doubles</button>
+              </div>
+            </div>
+            <div id="lyricsTimeline" class="lyrics-timeline"></div>
+          </div>
+
+          <!-- Marked Lyrics Copy Box -->
+          <div class="inspector-section">
+            <div class="label-row">
+              <span class="field-label">Formatted Lyrics (with Backing Vocal Marks)</span>
+              <div class="inline-note-btns">
+                <button id="copyMarkedLyricsBtn" class="link-btn" type="button">Copy Marked Lyrics</button>
+                <span class="muted">·</span>
+                <button id="copyPlainLyricsBtn" class="link-btn" type="button">Copy Plain</button>
+              </div>
+            </div>
+            <pre id="lyricsMarkedCode" class="code-box"></pre>
+          </div>
+
+          <!-- Exports -->
+          <div class="inspector-section">
+            <div class="label-row">
+              <span class="field-label">Downloads &amp; Stems</span>
+              <span id="lyricsRecordPathHint" class="hint mono"></span>
+            </div>
+            <div id="lyricsExportButtons" class="badges-row"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
     <!-- Persistent Bottom Waveform Audio Player -->
     <footer id="playerBar" class="player-bar hidden">
       <div class="player-track-info">
@@ -688,6 +903,6 @@
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/app.js?v=20261214c"></script>
+  <script src="/static/app.js?v=20261215a"></script>
 </body>
 </html>

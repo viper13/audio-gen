@@ -16,11 +16,17 @@
     analyses: [],
     selectedAnalysis: null,
     selectedFile: null,
+    lyricsList: [],
+    selectedLyrics: null,
+    selectedLyricsFile: null,
+    lyricsFilter: "all",
+    lyricsActiveStem: "source",
     presets: [],
     tagGroups: [],
     models: null,
     job: null,
     analysisJob: null,
+    lyricsJob: null,
     system: null,
     currentTrack: null, // { id, title, subtitle, audio_url, download_name, album_title, artist, versionKey, versions }
     playQueue: [],
@@ -907,16 +913,19 @@
   }
 
   function switchTab(tab) {
-    const nextTab = tab === "albums" || tab === "release" || tab === "analyze" ? tab : "create";
+    const nextTab =
+      tab === "albums" || tab === "release" || tab === "analyze" || tab === "lyrics" ? tab : "create";
     state.activeTab = nextTab;
     $("tabCreate").classList.toggle("active", nextTab === "create");
     if ($("tabAlbums")) $("tabAlbums").classList.toggle("active", nextTab === "albums");
     if ($("tabRelease")) $("tabRelease").classList.toggle("active", nextTab === "release");
     $("tabAnalyze").classList.toggle("active", nextTab === "analyze");
+    if ($("tabLyrics")) $("tabLyrics").classList.toggle("active", nextTab === "lyrics");
     $("createView").classList.toggle("hidden", nextTab !== "create");
     if ($("albumsView")) $("albumsView").classList.toggle("hidden", nextTab !== "albums");
     if ($("releaseView")) $("releaseView").classList.toggle("hidden", nextTab !== "release");
     $("analyzeView").classList.toggle("hidden", nextTab !== "analyze");
+    if ($("lyricsView")) $("lyricsView").classList.toggle("hidden", nextTab !== "lyrics");
     try {
       const targetUrl = nextTab === "create" ? window.location.pathname + window.location.search : `#${nextTab}`;
       window.history.replaceState(null, "", targetUrl);
@@ -970,6 +979,11 @@
     if (an.reason) {
       warn.innerHTML = `<strong>Unavailable on this backend:</strong> ${an.reason}`;
     }
+    const lyr = sys.lyrics || {};
+    const lyrWarn = $("lyricsDepWarning");
+    if (lyrWarn) {
+      lyrWarn.classList.toggle("hidden", lyr.ready !== false);
+    }
     const prevHost = state._lastRenderedHostPlat;
     const nextHost = getHostPlatformTag();
     state._lastRenderedHostPlat = nextHost;
@@ -978,6 +992,7 @@
     }
     updateOutputPreview();
     syncAnalyzeButton();
+    syncLyricsSubmitButton();
   }
 
   function renderModels(models) {
@@ -3464,6 +3479,347 @@
     toast("Loaded extracted ABC score & tempo into Composer! Choose a new genre/style and generate.", "ok");
   }
 
+  // --- Video/Audio Lyrics & Backing Vocals Tab ---
+  function syncLyricsSubmitButton() {
+    const btn = $("lyricsSubmitBtn");
+    const txt = $("lyricsSubmitBtnText");
+    if (!btn || !txt) return;
+    const busy =
+      (state.lyricsJob && state.lyricsJob.status === "running") ||
+      (state.analysisJob && state.analysisJob.status === "running") ||
+      (state.job && state.job.status === "running");
+    const ready = !(state.system && state.system.lyrics && state.system.lyrics.ready === false);
+    btn.disabled = busy || !ready || !state.selectedLyricsFile;
+    if (busy) {
+      txt.textContent = "GPU Busy — Please Wait...";
+    } else if (!state.selectedLyricsFile) {
+      txt.textContent = "Select a Video or Audio File";
+    } else {
+      txt.textContent = "Extract Audio & Transcribe Lyrics";
+    }
+  }
+
+  function setSelectedLyricsFile(file) {
+    state.selectedLyricsFile = file;
+    const dz = $("lyricsDropZone");
+    if (file) {
+      if (dz) dz.classList.add("has-file");
+      if ($("lyricsDropTitle")) $("lyricsDropTitle").textContent = file.name;
+      if ($("lyricsDropSub")) {
+        const mb = (file.size / (1024 * 1024)).toFixed(2);
+        $("lyricsDropSub").textContent = `${mb} MB · Ready to extract audio & transcribe`;
+      }
+      if ($("lyricsTrackTitle") && !$("lyricsTrackTitle").value.trim()) {
+        $("lyricsTrackTitle").value = file.name.replace(/\.[^.]+$/, "");
+      }
+    } else {
+      if (dz) dz.classList.remove("has-file");
+      if ($("lyricsDropTitle")) {
+        $("lyricsDropTitle").textContent = "Drop an MP4 video or audio file here, or click to browse";
+      }
+      if ($("lyricsDropSub")) {
+        $("lyricsDropSub").textContent = "Supports MP4, MKV, MOV, WEBM, MP3, WAV, FLAC, M4A, OGG, OPUS";
+      }
+    }
+    syncLyricsSubmitButton();
+  }
+
+  async function submitLyricsUpload(ev) {
+    ev.preventDefault();
+    if (!state.selectedLyricsFile) return;
+    const fd = new FormData();
+    fd.append("file", state.selectedLyricsFile);
+    fd.append("title", ($("lyricsTrackTitle") && $("lyricsTrackTitle").value.trim()) || "");
+    fd.append("language", ($("lyricsLanguage") && $("lyricsLanguage").value) || "auto");
+    fd.append("separation_mode", ($("lyricsSeparationMode") && $("lyricsSeparationMode").value) || "lead_backing");
+    fd.append("whisper_model", ($("lyricsWhisperModel") && $("lyricsWhisperModel").value) || "large-v3-turbo");
+    fd.append("max_seconds", ($("lyricsMaxSec") && $("lyricsMaxSec").value) || "");
+    try {
+      const btn = $("lyricsSubmitBtn");
+      if (btn) btn.disabled = true;
+      if ($("lyricsSubmitBtnText")) $("lyricsSubmitBtnText").textContent = "Uploading...";
+      const res = await fetch("/api/lyrics/upload", { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Upload failed");
+      renderLyricsJob(data);
+      toast(`Started lyrics transcription for "${data.title}"`, "info");
+    } catch (err) {
+      toast(err.message, "error");
+      syncLyricsSubmitButton();
+    }
+  }
+
+  function renderLyricsJob(job) {
+    state.lyricsJob = job;
+    const panel = $("lyricsJobPanel");
+    if (!panel) return;
+    const isRunning = job && job.status === "running";
+    const show = Boolean(job && job.status && job.status !== "idle");
+    panel.classList.toggle("hidden", !show);
+    if (show) {
+      $("lyricsJobTitle").textContent = job.title || "Transcribing...";
+      $("lyricsJobStage").textContent = job.stage_label || job.stage || "";
+      $("lyricsJobElapsed").textContent = `${(job.elapsed_seconds || 0).toFixed(1)}s`;
+      $("lyricsJobMetrics").textContent = job.detail || "";
+      const pct = Math.max(0, Math.min(100, Math.round(job.progress || 0)));
+      $("lyricsJobPct").textContent = `${pct}%`;
+      $("lyricsJobBar").style.width = `${pct}%`;
+      $("lyricsEq").classList.toggle("paused", !isRunning);
+      $("cancelLyricsBtn").classList.toggle("hidden", !isRunning);
+      const errEl = $("lyricsJobError");
+      if (job.error) {
+        errEl.textContent = job.error;
+        errEl.classList.remove("hidden");
+      } else {
+        errEl.classList.add("hidden");
+      }
+    }
+    syncLyricsSubmitButton();
+    syncAnalyzeButton();
+  }
+
+  async function refreshLyrics(selectId = null) {
+    try {
+      const data = await api("/api/lyrics");
+      state.lyricsList = data.transcripts || [];
+      if ($("lyricsCount")) $("lyricsCount").textContent = String(state.lyricsList.length);
+      renderLyricsList();
+      if (selectId) {
+        await loadLyricsDetail(selectId);
+      } else if (!state.selectedLyrics && state.lyricsList.length > 0) {
+        await loadLyricsDetail(state.lyricsList[0].id);
+      }
+    } catch (err) {
+      console.error("Failed to refresh lyrics:", err);
+    }
+  }
+
+  function renderLyricsList() {
+    const list = $("lyricsList");
+    if (!list) return;
+    list.innerHTML = "";
+    if (!state.lyricsList.length) {
+      list.innerHTML = `<div class="empty-state compact-empty"><p class="muted">No transcribed tracks yet.</p></div>`;
+      return;
+    }
+    state.lyricsList.forEach((item) => {
+      const card = document.createElement("div");
+      const active = state.selectedLyrics && state.selectedLyrics.id === item.id;
+      card.className = `song-card compact-card${active ? " selected" : ""}`;
+      card.addEventListener("click", () => loadLyricsDetail(item.id));
+
+      const info = document.createElement("div");
+      info.className = "song-info";
+      const titleEl = document.createElement("div");
+      titleEl.className = "song-title";
+      titleEl.textContent = item.title;
+      const metaEl = document.createElement("div");
+      metaEl.className = "song-meta mono muted";
+      const langStr = (item.language_detected || item.language_requested || "auto").toUpperCase();
+      metaEl.textContent = `${langStr} · ${fmtTime(item.duration_seconds)} · ${item.lead_lines} lead / ${item.backing_lines} back`;
+      info.append(titleEl, metaEl);
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn-icon btn-danger-ghost";
+      delBtn.title = "Delete transcript";
+      delBtn.textContent = "🗑";
+      delBtn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        if (!confirm(`Delete transcript "${item.title}"?`)) return;
+        await api(`/api/lyrics/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+        if (state.selectedLyrics && state.selectedLyrics.id === item.id) {
+          state.selectedLyrics = null;
+          $("lyricsResultView").classList.add("hidden");
+          $("lyricsEmptyInspector").classList.remove("hidden");
+        }
+        await refreshLyrics();
+      });
+
+      card.append(info, delBtn);
+      list.appendChild(card);
+    });
+  }
+
+  function renderLyricsTimeline() {
+    const container = $("lyricsTimeline");
+    const detail = state.selectedLyrics;
+    if (!container || !detail) return;
+    container.innerHTML = "";
+
+    const filter = state.lyricsFilter || "all";
+    const segments = (detail.segments || []).filter((seg) => {
+      const role = seg.role || "lead";
+      if (filter === "lead") return role === "lead";
+      if (filter === "backing") return role === "backing" || role === "backing_double";
+      if (filter === "raw_all") return true;
+      return role !== "backing_double";
+    });
+
+    if (!segments.length) {
+      container.innerHTML = `<div class="muted" style="padding:10px;font-size:12.5px">No lyric lines match this filter.</div>`;
+      return;
+    }
+
+    segments.forEach((seg) => {
+      const role = seg.role || "lead";
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = `lyrics-line role-${role}`;
+      row.title = "Click to jump to this timestamp in the audio player";
+      row.addEventListener("click", () => seekLyricsAudio(detail, seg.start));
+
+      const timeEl = document.createElement("span");
+      timeEl.className = "lyrics-time mono";
+      timeEl.textContent = `${fmtTime(seg.start)}–${fmtTime(seg.end)}`;
+
+      const badge = document.createElement("span");
+      badge.className =
+        "lyrics-role-badge " +
+        (role === "backing" ? "badge-backing" : role === "backing_double" ? "badge-double" : "badge-lead");
+      badge.textContent = role === "backing" ? "Back Vocal" : role === "backing_double" ? "Back Double" : "Lead";
+
+      const textEl = document.createElement("span");
+      textEl.className = "lyrics-text";
+      textEl.textContent = seg.text;
+
+      if (role === "lead" && seg.has_backing_double) {
+        const dbl = document.createElement("span");
+        dbl.className = "lyrics-double-tag";
+        dbl.textContent = "+back vocal";
+        textEl.appendChild(dbl);
+      }
+
+      row.append(timeEl, badge, textEl);
+      container.appendChild(row);
+    });
+  }
+
+  async function loadLyricsDetail(transcriptId) {
+    try {
+      const detail = await api(`/api/lyrics/${encodeURIComponent(transcriptId)}`);
+      state.selectedLyrics = detail;
+      state.lyricsActiveStem = detail.stems && detail.stems.source ? "source" : Object.keys(detail.stems || {})[0] || "source";
+      renderLyricsList();
+
+      $("lyricsEmptyInspector").classList.add("hidden");
+      $("lyricsResultView").classList.remove("hidden");
+
+      $("lyricsResTitle").textContent = detail.title;
+      const modeLabels = {
+        lead_backing: "Lead + Backing Split",
+        vocals_only: "Vocals Only",
+        none: "Direct Audio",
+      };
+      $("lyricsResSub").textContent =
+        `${detail.source_filename || "Media"} · ${modeLabels[detail.separation_mode] || detail.separation_mode} · ${detail.elapsed_seconds}s`;
+      if ($("lyricsRecordPathHint")) {
+        $("lyricsRecordPathHint").textContent = detail.record_path ? `${detail.record_path}/` : "";
+      }
+
+      const langCode = (detail.language_detected || detail.language_requested || "—").toUpperCase();
+      const probPct = detail.language_probability ? ` (${Math.round(detail.language_probability * 100)}%)` : "";
+      $("lyricsKpiLang").textContent = `${langCode}${probPct}`;
+      $("lyricsKpiDuration").textContent = fmtTime(detail.duration_seconds);
+      $("lyricsKpiLead").textContent = String(detail.lead_lines || 0);
+      $("lyricsKpiBacking").textContent = String(detail.backing_lines || 0);
+      $("lyricsKpiDoubled").textContent = String(detail.doubled_lines || 0);
+      $("lyricsKpiModel").textContent = detail.whisper_model || "—";
+
+      // Stem player buttons
+      const stemBar = $("lyricsStemBar");
+      stemBar.innerHTML = "";
+      const stemDefs = [
+        ["source", "▶ Original Mix"],
+        ["lead", "🎤 Lead Vocal Stem"],
+        ["backing", "🎶 Back Vocal Stem"],
+        ["vocals", "🔊 All Vocals"],
+      ];
+      stemDefs.forEach(([key, label]) => {
+        if (!detail.stems || !detail.stems[key]) return;
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = `btn-pill${state.lyricsActiveStem === key ? " active" : ""}`;
+        b.textContent = label;
+        b.addEventListener("click", () => {
+          state.lyricsActiveStem = key;
+          stemBar.querySelectorAll(".btn-pill").forEach((el) => el.classList.remove("active"));
+          b.classList.add("active");
+          playLyricsStem(detail, key, 0);
+        });
+        stemBar.appendChild(b);
+      });
+
+      renderLyricsTimeline();
+      $("lyricsMarkedCode").textContent = detail.lyrics_marked || "(No lyrics detected)";
+
+      // Exports
+      const ex = $("lyricsExportButtons");
+      ex.innerHTML = "";
+      (detail.files || []).forEach((f) => {
+        const a = document.createElement("a");
+        a.className = "btn-secondary";
+        a.href = f.url;
+        a.download = `${detail.id}-${f.name}`;
+        a.textContent = `${f.label} ↓`;
+        ex.appendChild(a);
+      });
+      stemDefs.forEach(([key, label]) => {
+        if (!detail.stems || !detail.stems[key]) return;
+        const a = document.createElement("a");
+        a.className = "btn-secondary";
+        a.href = detail.stems[key];
+        a.download = `${detail.id}-${key}.mp3`;
+        a.textContent = `${label.replace(/^[^\s]+\s/, "")} (.mp3) ↓`;
+        ex.appendChild(a);
+      });
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  function playLyricsStem(detail, stemKey, startSeconds = null) {
+    const url = detail.stems && detail.stems[stemKey];
+    if (!url) return;
+    const trackId = `lyrics:${detail.id}:${stemKey}`;
+    const stemNames = { source: "Original Audio", lead: "Lead Vocal Stem", backing: "Backing Vocal Stem", vocals: "All Vocals" };
+    if (!state.currentTrack || state.currentTrack.id !== trackId) {
+      playTrack({
+        id: trackId,
+        title: `${detail.title} (${stemNames[stemKey] || stemKey})`,
+        subtitle: `Lyrics Transcript · ${(detail.language_detected || "").toUpperCase()}`,
+        audio_url: url,
+        download_name: `${detail.id}-${stemKey}.mp3`,
+      }).then(() => {
+        if (startSeconds !== null && startSeconds >= 0) audioEl.currentTime = startSeconds;
+      });
+    } else {
+      if (startSeconds !== null && startSeconds >= 0) audioEl.currentTime = startSeconds;
+      if (audioEl.paused) audioEl.play().catch(() => {});
+    }
+  }
+
+  function seekLyricsAudio(detail, seconds) {
+    const stemKey = (detail.stems && detail.stems[state.lyricsActiveStem]) ? state.lyricsActiveStem : "source";
+    playLyricsStem(detail, stemKey, seconds);
+  }
+
+  function loadLyricsIntoComposer() {
+    const d = state.selectedLyrics;
+    if (!d) return;
+    applyPreset({
+      name: d.title,
+      title: d.title,
+      style: "expressive studio vocal, layered backing harmonies",
+      lyrics: d.lyrics_marked || d.lyrics_plain || "",
+      cot: "melody",
+      ode_steps: 8,
+      precision: "8bit",
+    });
+    switchTab("create");
+    toast("Loaded transcribed lyrics into Create tab!", "ok");
+  }
+
   // --- Detail Modal ---
   async function openAlbumTrackModal(track, preferredVerKey = null) {
     try {
@@ -3959,6 +4315,16 @@
         toast(`Analysis failed: ${next.error || "Unknown error"}`, "error");
       }
     });
+    es.addEventListener("lyrics_job", (e) => {
+      const prev = state.lyricsJob && state.lyricsJob.status;
+      const next = JSON.parse(e.data);
+      renderLyricsJob(next);
+      if (prev === "running" && next.status === "completed") {
+        toast(`Lyrics transcription complete for "${next.title}"!`, "ok");
+      } else if (prev === "running" && next.status === "error") {
+        toast(`Transcription failed: ${next.error || "Unknown error"}`, "error");
+      }
+    });
     es.addEventListener("songs_updated", async (e) => {
       const payload = JSON.parse(e.data);
       await Promise.all([refreshAlbums(), refreshReleases()]);
@@ -3973,6 +4339,10 @@
     es.addEventListener("analyses_updated", (e) => {
       const payload = JSON.parse(e.data);
       refreshAnalyses(payload.analysis_id || null);
+    });
+    es.addEventListener("lyrics_updated", (e) => {
+      const payload = JSON.parse(e.data);
+      refreshLyrics(payload.transcript_id || null);
     });
     es.addEventListener("albums_updated", () => {
       refreshAlbums();
@@ -3991,6 +4361,7 @@
   if ($("tabAlbums")) $("tabAlbums").addEventListener("click", () => switchTab("albums"));
   if ($("tabRelease")) $("tabRelease").addEventListener("click", () => switchTab("release"));
   $("tabAnalyze").addEventListener("click", () => switchTab("analyze"));
+  if ($("tabLyrics")) $("tabLyrics").addEventListener("click", () => switchTab("lyrics"));
 
   $("generateForm").addEventListener("submit", submitGenerate);
   $("downloadModelBtn").addEventListener("click", triggerDownload);
@@ -4327,10 +4698,67 @@
     });
   }
 
+  // Lyrics Upload & Controls
+  const lyricsDropZone = $("lyricsDropZone");
+  const lyricsFileInput = $("lyricsFileInput");
+  if (lyricsDropZone && lyricsFileInput) {
+    lyricsDropZone.addEventListener("click", () => lyricsFileInput.click());
+    lyricsFileInput.addEventListener("change", (e) => {
+      if (e.target.files && e.target.files[0]) setSelectedLyricsFile(e.target.files[0]);
+    });
+    lyricsDropZone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      lyricsDropZone.classList.add("drag-over");
+    });
+    lyricsDropZone.addEventListener("dragleave", () => lyricsDropZone.classList.remove("drag-over"));
+    lyricsDropZone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      lyricsDropZone.classList.remove("drag-over");
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+        setSelectedLyricsFile(e.dataTransfer.files[0]);
+      }
+    });
+  }
+  if ($("lyricsForm")) $("lyricsForm").addEventListener("submit", submitLyricsUpload);
+  if ($("cancelLyricsBtn")) {
+    $("cancelLyricsBtn").addEventListener("click", async () => {
+      try {
+        await api("/api/lyrics/cancel", { method: "POST" });
+        toast("Cancelling transcription...", "info");
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+  }
+  if ($("lyricsFilterGroup")) {
+    $("lyricsFilterGroup").addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-filter]");
+      if (!btn) return;
+      state.lyricsFilter = btn.dataset.filter || "all";
+      $("lyricsFilterGroup").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
+      renderLyricsTimeline();
+    });
+  }
+  if ($("copyMarkedLyricsBtn")) {
+    $("copyMarkedLyricsBtn").addEventListener("click", async () => {
+      if (!state.selectedLyrics) return;
+      await copyText(state.selectedLyrics.lyrics_marked || "", "Marked lyrics copied!");
+    });
+  }
+  if ($("copyPlainLyricsBtn")) {
+    $("copyPlainLyricsBtn").addEventListener("click", async () => {
+      if (!state.selectedLyrics) return;
+      await copyText(state.selectedLyrics.lyrics_plain || "", "Plain lyrics copied!");
+    });
+  }
+  if ($("lyricsLoadComposerBtn")) {
+    $("lyricsLoadComposerBtn").addEventListener("click", loadLyricsIntoComposer);
+  }
+
   // --- Bootstrap ---
   async function init() {
     const initialHash = (window.location.hash || "").replace(/^#/, "").toLowerCase();
-    if (initialHash === "albums" || initialHash === "release" || initialHash === "analyze") {
+    if (initialHash === "albums" || initialHash === "release" || initialHash === "analyze" || initialHash === "lyrics") {
       switchTab(initialHash);
     } else {
       switchTab("create");
@@ -4338,19 +4766,21 @@
     audioEl.loop = state.loopMode === "track";
     syncPlayerQueueUI();
     try {
-      const [presets, sys, models, job, analysisJob] = await Promise.all([
+      const [presets, sys, models, job, analysisJob, lyricsJob] = await Promise.all([
         api("/api/presets"),
         api("/api/system"),
         api("/api/models"),
         api("/api/jobs/current"),
         api("/api/analyses/job"),
+        api("/api/lyrics/job"),
       ]);
       renderPresetsAndTags(presets);
       renderSystem(sys);
       renderModels(models);
       renderJob(job);
       renderAnalysisJob(analysisJob);
-      await Promise.all([refreshAlbums(), refreshReleases(), refreshAnalyses()]);
+      renderLyricsJob(lyricsJob);
+      await Promise.all([refreshAlbums(), refreshReleases(), refreshAnalyses(), refreshLyrics()]);
       connectEvents();
     } catch (err) {
       toast(`Startup error: ${err.message}`, "error");

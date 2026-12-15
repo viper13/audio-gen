@@ -1,4 +1,17 @@
-"""Paths, hardware detection, and MLX / PyTorch CUDA defaults for YuE2 Studio."""
+"""Paths, hardware detection, and MLX / PyTorch CUDA defaults for YuE2 Studio.
+
+Platform differentiation & verification status:
+- Windows (NVIDIA CUDA, BACKEND='torch', PLATFORM_TAG='win', port 8765):
+  PRIMARY & VERIFIED platform (Win 11, RTX 3060 12 GB, 64 GB RAM, PyTorch cu126).
+  All music generation, album/release management, audio analysis, and lyrics
+  transcription are currently developed and verified here.
+- macOS (Apple Silicon, BACKEND='mlx', PLATFORM_TAG='mac', port 8766):
+  NOT RE-TESTED after recent feature extensions (reference: MacBook Pro 13" 2020,
+  Apple M1, 16 GB, macOS 27.2.1). Last checks produced logically unfinished songs;
+  all active music generation currently runs on Windows.
+
+See README.md for the full per-platform feature support matrix and module breakdown.
+"""
 from __future__ import annotations
 
 import os
@@ -40,14 +53,28 @@ ALBUMS_DIR = Path(os.environ.get("STUDIO_ALBUMS_DIR") or (ROOT_DIR / "albums")).
 EXAMPLES_DIR = Path(os.environ.get("STUDIO_EXAMPLES_DIR") or (ROOT_DIR / "examples")).resolve()
 ALBUMS_FLAC_DIR = Path(os.environ.get("STUDIO_ALBUMS_FLAC_DIR") or (ALBUMS_DIR / "flac")).resolve()
 ANALYSES_DIR = Path(os.environ.get("STUDIO_ANALYSES_DIR") or (ROOT_DIR / "analyses")).resolve()
+TRANSCRIPTS_DIR = Path(os.environ.get("STUDIO_TRANSCRIPTS_DIR") or (ROOT_DIR / "transcripts")).resolve()
 OUTPUTS_DIR = Path(os.environ.get("STUDIO_OUTPUTS_DIR") or (ROOT_DIR / "outputs")).resolve()
 CACHE_DIR = Path(os.environ.get("STUDIO_CACHE_DIR") or (ROOT_DIR / ".cache")).resolve()
 HF_CACHE_DIR = Path(os.environ.get("HF_HOME") or (MODELS_DIR / "hf-cache")).resolve()
+AUDIO_SEPARATOR_MODELS_DIR = (MODELS_DIR / "audio-separator").resolve()
+WHISPER_MODELS_DIR = (MODELS_DIR / "whisper").resolve()
 TMP_DIR = (CACHE_DIR / "tmp").resolve()
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 # Keep all Hugging Face, PyTorch, and temp caches on the workspace drive (e.g. D:) so C: is never filled.
-for _dir in (MODELS_DIR, CACHE_DIR, HF_CACHE_DIR, HF_CACHE_DIR / "hub", CACHE_DIR / "torch", CACHE_DIR / "xdg", TMP_DIR):
+for _dir in (
+    MODELS_DIR,
+    AUDIO_SEPARATOR_MODELS_DIR,
+    WHISPER_MODELS_DIR,
+    TRANSCRIPTS_DIR,
+    CACHE_DIR,
+    HF_CACHE_DIR,
+    HF_CACHE_DIR / "hub",
+    CACHE_DIR / "torch",
+    CACHE_DIR / "xdg",
+    TMP_DIR,
+):
     _dir.mkdir(parents=True, exist_ok=True)
 
 os.environ.setdefault("HF_HOME", str(HF_CACHE_DIR))

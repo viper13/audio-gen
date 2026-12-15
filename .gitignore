@@ -2,8 +2,9 @@
 models/
 .cache/
 
-# Generated songs & runtime logs
+# Generated songs, transcripts & runtime logs
 outputs/
+transcripts/
 investigation-sources/
 logs/
 

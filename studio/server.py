@@ -70,7 +70,21 @@ from .config import (
     PLATFORM_TAG,
     STATIC_DIR,
     TMP_DIR,
+    TRANSCRIPTS_DIR,
     get_system_status,
+)
+from .lyrics_transcriber import (
+    ALLOWED_LANGUAGES,
+    ALLOWED_MEDIA_EXTS,
+    ALLOWED_SEPARATION_MODES,
+    ALLOWED_WHISPER_MODELS,
+    LyricsTranscriptionManager,
+    check_lyrics_dependencies,
+    delete_transcript,
+    get_transcript_detail,
+    list_transcripts,
+    resolve_transcript_file_path,
+    resolve_transcript_stem_path,
 )
 from .generator import (
     GenerateParams,
@@ -188,6 +202,10 @@ analysis_manager = AnalysisManager(
     analyses_dir=ANALYSES_DIR,
     on_event=lambda etype, data: broker.publish(etype, data),
 )
+lyrics_manager = LyricsTranscriptionManager(
+    transcripts_dir=TRANSCRIPTS_DIR,
+    on_event=lambda etype, data: broker.publish(etype, data),
+)
 
 
 def _enable_macos_dataless_materialization() -> None:
@@ -212,6 +230,7 @@ async def _lifespan(_app: FastAPI):
     broker.attach_loop(asyncio.get_running_loop())
     OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
     ANALYSES_DIR.mkdir(parents=True, exist_ok=True)
+    TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
     yield
 
 
@@ -269,6 +288,7 @@ async def index() -> FileResponse:
 async def api_system() -> dict:
     status = get_system_status()
     status["analysis"] = check_analysis_dependencies()
+    status["lyrics"] = check_lyrics_dependencies()
     return status
 
 
@@ -295,10 +315,10 @@ async def api_job_current() -> dict:
 
 @app.post("/api/generate")
 async def api_generate(req: GenerateRequest) -> dict:
-    if analysis_manager.is_running():
+    if analysis_manager.is_running() or lyrics_manager.is_running():
         raise HTTPException(
             status_code=409,
-            detail="An audio analysis job is currently using the GPU. Wait for it to finish or cancel it first.",
+            detail="An audio analysis or lyrics transcription job is currently using the GPU. Wait for it to finish or cancel it first.",
         )
     if not req.instrumental and not req.lyrics.strip():
         raise HTTPException(
@@ -1126,10 +1146,10 @@ async def api_analysis_upload(
     task: str = Form(default="full"),
     max_seconds: str = Form(default=""),
 ) -> dict:
-    if gen_manager.is_running():
+    if gen_manager.is_running() or lyrics_manager.is_running():
         raise HTTPException(
             status_code=409,
-            detail="A song generation job is currently using the GPU. Wait for it to finish or cancel it first.",
+            detail="Another GPU job (generation or lyrics transcription) is currently running. Wait for it to finish or cancel it first.",
         )
     if task not in {"full", "melody-full", "melody-vocal"}:
         raise HTTPException(status_code=400, detail="Invalid analysis task")
@@ -1292,6 +1312,122 @@ async def api_analysis_delete(analysis_id: str) -> dict:
     return {"deleted": analysis_id}
 
 
+# --- Music Lyrics & Backing Vocal Transcription Endpoints ---
+@app.get("/api/lyrics")
+async def api_lyrics_list() -> dict:
+    return {"transcripts": list_transcripts(TRANSCRIPTS_DIR)}
+
+
+@app.get("/api/lyrics/job")
+async def api_lyrics_job() -> dict:
+    return lyrics_manager.snapshot()
+
+
+@app.post("/api/lyrics/cancel")
+async def api_lyrics_cancel() -> dict:
+    return lyrics_manager.cancel()
+
+
+@app.post("/api/lyrics/upload")
+async def api_lyrics_upload(
+    file: UploadFile = File(...),
+    title: str = Form(default=""),
+    language: str = Form(default="auto"),
+    whisper_model: str = Form(default="large-v3-turbo"),
+    separation_mode: str = Form(default="lead_backing"),
+    max_seconds: str = Form(default=""),
+) -> dict:
+    if gen_manager.is_running() or analysis_manager.is_running():
+        raise HTTPException(
+            status_code=409,
+            detail="Another GPU job (song generation or music analysis) is currently running. Wait for it to finish or cancel it first.",
+        )
+    if language not in ALLOWED_LANGUAGES:
+        raise HTTPException(status_code=400, detail=f"Unsupported language {language!r}")
+    if whisper_model not in ALLOWED_WHISPER_MODELS:
+        raise HTTPException(status_code=400, detail=f"Unsupported whisper_model {whisper_model!r}")
+    if separation_mode not in ALLOWED_SEPARATION_MODES:
+        raise HTTPException(status_code=400, detail=f"Unsupported separation_mode {separation_mode!r}")
+
+    filename = file.filename or "video.mp4"
+    ext = Path(filename).suffix.lower()
+    if ext not in ALLOWED_MEDIA_EXTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported media format {ext!r}. Use MP4, MKV, MOV, WEBM, MP3, WAV, FLAC, M4A, AAC, OGG, or OPUS.",
+        )
+
+    parsed_max: float | None = None
+    if max_seconds.strip():
+        try:
+            parsed_max = float(max_seconds.strip())
+            if parsed_max <= 0:
+                parsed_max = None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="max_seconds must be a positive number") from exc
+
+    TMP_DIR.mkdir(parents=True, exist_ok=True)
+    tmp_fd, tmp_name = tempfile.mkstemp(prefix="yue2-lyrics-upload-", suffix=ext, dir=str(TMP_DIR))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(tmp_fd, "wb") as out:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                out.write(chunk)
+        return lyrics_manager.start(
+            source_path=tmp_path,
+            original_filename=filename,
+            title=title.strip() or Path(filename).stem,
+            language=language,
+            whisper_model=whisper_model,
+            separation_mode=separation_mode,
+            max_seconds=parsed_max,
+        )
+    except RuntimeError as exc:
+        tmp_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        tmp_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/lyrics/{transcript_id}")
+async def api_lyrics_detail(transcript_id: str) -> dict:
+    detail = get_transcript_detail(transcript_id, TRANSCRIPTS_DIR)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Transcript not found")
+    return detail
+
+
+@app.get("/api/lyrics/{transcript_id}/stem/{stem}")
+async def api_lyrics_stem(transcript_id: str, stem: str) -> FileResponse:
+    path = resolve_transcript_stem_path(transcript_id, stem, TRANSCRIPTS_DIR)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Audio stem not found")
+    return FileResponse(path, media_type="audio/mpeg", filename=f"{transcript_id}-{stem}.mp3")
+
+
+@app.get("/api/lyrics/{transcript_id}/file/{filename}")
+async def api_lyrics_file(transcript_id: str, filename: str) -> FileResponse:
+    path = resolve_transcript_file_path(transcript_id, filename, TRANSCRIPTS_DIR)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Transcript file not found")
+    dl_name = f"{transcript_id}-{filename}"
+    if filename.endswith(".json"):
+        return FileResponse(path, media_type="application/json; charset=utf-8", filename=dl_name)
+    return FileResponse(path, media_type="text/plain; charset=utf-8", filename=dl_name)
+
+
+@app.delete("/api/lyrics/{transcript_id}")
+async def api_lyrics_delete(transcript_id: str) -> dict:
+    if not delete_transcript(transcript_id, TRANSCRIPTS_DIR):
+        raise HTTPException(status_code=404, detail="Transcript not found")
+    broker.publish("lyrics_updated", {"deleted": transcript_id})
+    return {"deleted": transcript_id}
+
+
 # --- SSE Stream ---
 @app.get("/api/events")
 async def api_events() -> StreamingResponse:
@@ -1301,8 +1437,10 @@ async def api_events() -> StreamingResponse:
         try:
             sys_snap = get_system_status()
             sys_snap["analysis"] = check_analysis_dependencies()
+            sys_snap["lyrics"] = check_lyrics_dependencies()
             yield f"event: job\ndata: {json.dumps(gen_manager.snapshot())}\n\n"
             yield f"event: analysis_job\ndata: {json.dumps(analysis_manager.snapshot())}\n\n"
+            yield f"event: lyrics_job\ndata: {json.dumps(lyrics_manager.snapshot())}\n\n"
             yield f"event: models\ndata: {json.dumps(model_manager.snapshot())}\n\n"
             yield f"event: system\ndata: {json.dumps(sys_snap)}\n\n"
 
@@ -1313,6 +1451,7 @@ async def api_events() -> StreamingResponse:
                 except asyncio.TimeoutError:
                     sys_snap = get_system_status()
                     sys_snap["analysis"] = check_analysis_dependencies()
+                    sys_snap["lyrics"] = check_lyrics_dependencies()
                     yield f"event: system\ndata: {json.dumps(sys_snap)}\n\n"
         finally:
             broker.unsubscribe(queue)
