@@ -252,7 +252,7 @@ class GenerateParams:
     cot: str = "melody"  # full | melody | off
     precision: str = "8bit"  # 8bit | bf16 | 4bit
     ode_steps: int = 8  # 8 (fast) | 16 | 32 (studio)
-    max_tokens: int = 9000  # semantic tokens (25 tok/s => up to 360s; stops early on MUSIC_END)
+    max_tokens: int = 12000  # semantic tokens (25 tok/s => up to 480s / 8m; stops early on MUSIC_END)
     min_tokens: int = 200
     seed: int | None = None
     instrumental: bool = False

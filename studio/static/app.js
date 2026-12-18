@@ -1173,8 +1173,8 @@
         detail.truncated || Object.values(detail.versions || {}).some((v) => v && v.truncated)
       );
       const effectiveMaxTokens = anyTruncated
-        ? Math.max(detail.max_tokens || 9000, 9000)
-        : detail.max_tokens || 9000;
+        ? Math.max(detail.max_tokens || 12000, 12000)
+        : detail.max_tokens || 12000;
       applyPreset(
         {
           name: `${detail.album_title ? detail.album_title + " · " : ""}${baseTitle} → _${hostPlat}`,
@@ -2778,7 +2778,7 @@
               }
               ${
                 hasAudio && isTruncated
-                  ? '<span class="badge badge-truncated" title="Hit max_tokens ceiling before song ending — load into Create (9000 tok) to render full ending">⚠ Truncated</span>'
+                  ? '<span class="badge badge-truncated" title="Hit max_tokens ceiling before song ending — load into Create (12000 tok) to render full ending">⚠ Truncated</span>'
                   : ""
               }
               ${track.bpm ? `<span class="badge mono">${track.bpm}</span>` : ""}
@@ -2789,7 +2789,7 @@
               ${
                 hasAudio
                   ? `<span class="badge mono">${fmtName} · ${sizeMb} MB</span>`
-                  : `<span class="badge mono">${track.ode_steps || 32} steps · ${track.max_tokens || 9000} tok</span>`
+                  : `<span class="badge mono">${track.ode_steps || 32} steps · ${track.max_tokens || 12000} tok</span>`
               }
               ${
                 hasAudio && flacUrl
@@ -3856,7 +3856,7 @@
           }
           ${
             hasAudio && effTruncated
-              ? '<span class="badge badge-truncated" title="Hit max_tokens ceiling before song ending — load into Create (9000 tok) to render full ending">⚠ Truncated</span>'
+              ? '<span class="badge badge-truncated" title="Hit max_tokens ceiling before song ending — load into Create (12000 tok) to render full ending">⚠ Truncated</span>'
               : ""
           }
           ${vkey === "mac" || vkey === "win" ? `<span class="badge badge-platform plat-${vkey} mono">${platformIcon(vkey)} _${vkey}</span>` : ""}
@@ -3865,7 +3865,7 @@
           ${detail.language ? `<span class="badge">${detail.language}</span>` : ""}
           ${detail.bpm ? `<span class="badge mono">${detail.bpm}</span>` : ""}
           ${detail.key ? `<span class="badge mono">${detail.key}</span>` : ""}
-          <span class="badge mono">${hasAudio ? effFormat : `${detail.ode_steps || 32} steps · ${detail.max_tokens || 9000} tok`}</span>
+          <span class="badge mono">${hasAudio ? effFormat : `${detail.ode_steps || 32} steps · ${detail.max_tokens || 12000} tok`}</span>
         `;
 
         const hasAbc = Boolean(effAbc && effAbc.trim());
@@ -3884,7 +3884,7 @@
           <div class="stat-item"><span>Album</span></div>
           <div class="stat-item"><span>Artist</span></div>
           <div class="stat-item"><span>Languages</span></div>
-          <div class="stat-item"><span>Studio Settings</span>${detail.ode_steps || 32} steps · ${detail.max_tokens || 5000} tokens</div>
+          <div class="stat-item"><span>Studio Settings</span>${detail.ode_steps || 32} steps · ${detail.max_tokens || 12000} tokens</div>
         `;
         const statItems = $("modalStats").querySelectorAll(".stat-item");
         statItems[0].append(document.createTextNode(detail.album_title || "—"));

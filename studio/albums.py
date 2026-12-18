@@ -304,7 +304,7 @@ def _parse_track_txt(txt_path: Path) -> dict[str, Any]:
     if m_steps:
         ode_steps = int(m_steps.group(1))
 
-    max_tokens = 9000
+    max_tokens = 12000
     m_tok = re.search(r"(\d+)", settings_kv.get("max tokens", ""))
     if m_tok:
         max_tokens = int(m_tok.group(1))
@@ -1797,10 +1797,10 @@ def build_counterpart_generation_payload(
 
     seed = sidecar.get("seed") if sidecar.get("seed") is not None else matched_track.get("seed")
     ode_steps = max(1, min(64, int(sidecar.get("ode_steps") or matched_track.get("ode_steps") or 32)))
-    raw_max_tokens = int(sidecar.get("max_tokens") or matched_track.get("max_tokens") or 9000)
+    raw_max_tokens = int(sidecar.get("max_tokens") or matched_track.get("max_tokens") or 12000)
     if matched_ver.get("truncated"):
-        raw_max_tokens = max(raw_max_tokens, 9000)
-    max_tokens = max(200, min(9000, raw_max_tokens))
+        raw_max_tokens = max(raw_max_tokens, 12000)
+    max_tokens = max(200, min(15000, raw_max_tokens))
     min_tokens = max(0, min(max_tokens, int(sidecar.get("min_tokens") or 200)))
     temperature = float(sidecar.get("temperature", 1.0))
     top_p = float(sidecar.get("top_p", 0.95))
@@ -1902,7 +1902,7 @@ def collect_missing_album_jobs(
                     cot = raw_cot if raw_cot in {"full", "melody", "off"} else "melody"
 
                 ode_steps = max(1, min(64, int(track.get("ode_steps") or 32)))
-                max_tokens = max(200, min(9000, int(track.get("max_tokens") or 9000)))
+                max_tokens = max(200, min(15000, int(track.get("max_tokens") or 12000)))
                 seed = track.get("seed")
 
                 jobs.append(
@@ -1982,7 +1982,7 @@ def collect_truncated_album_jobs(
     exclude_albums: set[str] | list[str] | tuple[str, ...] | None = ("examples",),
     target_platform: str = PLATFORM_TAG,
     fresh_from_txt: bool = True,
-    max_tokens: int = 9000,
+    max_tokens: int = 12000,
 ) -> list[dict[str, Any]]:
     """Collect tracks on `target_platform` whose audio was truncated at their previous max_tokens cap."""
     if not albums_dir.is_dir():
@@ -2007,7 +2007,7 @@ def collect_truncated_album_jobs(
             key=lambda p: p.name.lower(),
         )
 
-    eff_max_tokens = max(200, min(9000, int(max_tokens)))
+    eff_max_tokens = max(200, min(15000, int(max_tokens)))
     jobs: list[dict[str, Any]] = []
 
     for adir in album_dirs:
@@ -2420,7 +2420,7 @@ def wipe_album_track(
         cot_val = str(matched.get("cot") or primary_sidecar.get("cot") or "melody").lower()
         score_label = {"full": "Full Score", "melody": "Melody Lead", "off": "Direct"}.get(cot_val, "Melody Lead")
         ode_steps = int(matched.get("ode_steps") or primary_sidecar.get("ode_steps") or 32)
-        max_tokens = int(matched.get("max_tokens") or primary_sidecar.get("max_tokens") or 9000)
+        max_tokens = int(matched.get("max_tokens") or primary_sidecar.get("max_tokens") or 12000)
         base_title = matched.get("base_title") or matched.get("title") or primary_sidecar.get("title") or dest_txt_stem
         tnum = matched.get("track_num")
         track_header = (

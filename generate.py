@@ -66,12 +66,12 @@ def main() -> int:
                 exclude_albums=excl,
                 target_platform=args.platform,
                 fresh_from_txt=True,
-                max_tokens=args.max_tokens or 9000,
+                max_tokens=args.max_tokens or 12000,
             )
             if not jobs:
                 print(f"No truncated _{args.platform} tracks found to regenerate.")
                 return 0
-            print(f"Queued {len(jobs)} truncated track(s) for fresh _{args.platform} regeneration (max_tokens={args.max_tokens or 9000})...")
+            print(f"Queued {len(jobs)} truncated track(s) for fresh _{args.platform} regeneration (max_tokens={args.max_tokens or 12000})...")
         else:
             jobs = collect_missing_album_jobs(ALBUMS_DIR, album_id=args.album, target_platform=args.platform)
             if not jobs:
@@ -151,7 +151,7 @@ def main() -> int:
     instrumental = bool(args.instrumental or parsed_meta.get("instrumental", False))
     cot = args.mode or parsed_meta.get("cot") or "melody"
     steps = args.steps if args.steps is not None else int(parsed_meta.get("ode_steps") or (32 if BACKEND == "torch" else 8))
-    max_tokens = args.max_tokens if args.max_tokens is not None else int(parsed_meta.get("max_tokens") or 9000)
+    max_tokens = args.max_tokens if args.max_tokens is not None else int(parsed_meta.get("max_tokens") or 12000)
     seed = args.seed if args.seed is not None else parsed_meta.get("seed")
 
     if not style.strip():

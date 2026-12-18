@@ -137,8 +137,8 @@ class GenerateRequest(BaseModel):
     cot: Literal["full", "melody", "off"] = "melody"
     precision: Literal["8bit", "bf16", "4bit", "fp8"] = "8bit"
     ode_steps: int = Field(default=8, ge=1, le=64)
-    max_tokens: int = Field(default=9000, ge=200, le=9000)
-    min_tokens: int = Field(default=200, ge=0, le=9000)
+    max_tokens: int = Field(default=12000, ge=200, le=15000)
+    min_tokens: int = Field(default=200, ge=0, le=15000)
     seed: int | None = Field(default=None, ge=0, le=2**63 - 1)
     instrumental: bool = False
     abc: str | None = None
@@ -165,7 +165,7 @@ class BatchRegenerateTruncatedRequest(BaseModel):
     album_id: str | None = Field(default=None, max_length=120)
     exclude_albums: list[str] = Field(default_factory=lambda: ["examples"])
     fresh_from_txt: bool = True
-    max_tokens: int = Field(default=9000, ge=200, le=9000)
+    max_tokens: int = Field(default=12000, ge=200, le=15000)
     precision: Literal["8bit", "bf16", "4bit", "fp8"] | None = None
 
 
