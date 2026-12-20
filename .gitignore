@@ -12,7 +12,7 @@ logs/
 promo_output/
 promo/config.json
 promo/client_secrets.json
-promo/youtube_token.json
+promo/youtube_token*.json
 *.mp4
 *.mkv
 *.mov

@@ -1,31 +1,35 @@
 {
-  "smart_link": "https://ffm.to/duoaura",
-  "youtube": {
-    "client_secrets_file": "promo/client_secrets.json",
-    "token_file": "promo/youtube_token.json",
-    "default_playlist_id": "",
-    "default_privacy": "private"
-  },
-  "pinterest": {
-    "access_token": "",
-    "board_id": ""
-  },
-  "x": {
-    "bearer_token": "",
-    "api_key": "",
-    "api_secret": "",
-    "access_token": "",
-    "access_token_secret": ""
-  },
-  "meta": {
-    "access_token": "",
-    "ig_user_id": "",
-    "fb_page_id": ""
-  },
-  "aggregator": {
-    "provider": "postiz",
-    "api_url": "https://api.postiz.com/public/v1/posts",
-    "api_key": "",
-    "integration_ids": []
+  "_comment": "Copy to promo/config.json (gitignored). Store ONLY private API keys, OAuth tokens, and account IDs here. Public artist metadata lives in albums/artists/<artist>/promo_config.json.",
+  "artists": {
+    "duoaura": {
+      "youtube": {
+        "client_secrets_file": "promo/client_secrets.json",
+        "token_file": "promo/youtube_token_duoaura.json"
+      },
+      "pinterest": {
+        "access_token": ""
+      },
+      "x": {
+        "api_key": "",
+        "api_secret": "",
+        "access_token": "",
+        "access_token_secret": ""
+      },
+      "meta": {
+        "access_token": "",
+        "ig_user_id": "",
+        "fb_page_id": ""
+      },
+      "tiktok": {
+        "access_token": "",
+        "open_id": ""
+      },
+      "aggregator": {
+        "provider": "postiz",
+        "api_url": "https://api.postiz.com/public/v1/posts",
+        "api_key": "",
+        "integration_ids": []
+      }
+    }
   }
 }
