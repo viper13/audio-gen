@@ -11,7 +11,8 @@ logs/
 # Generated promotion videos & upload bundles (posted directly from local PC)
 promo_output/
 promo/config.json
-promo/client_secrets.json
+promo/config_*.json
+promo/client_secret*.json
 promo/youtube_token*.json
 *.mp4
 *.mkv
